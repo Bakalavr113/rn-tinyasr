@@ -27,7 +27,7 @@ tinyasr_models* tinyasr_load_file(const char*, const char*, char* err, size_t n)
 void tinyasr_free(tinyasr_models* m) { assert(fake.files == 0); ++fake.frees; delete m; }
 void tinyasr_set_threads(tinyasr_models* m, uint32_t n) { assert(m && fake.files == 0); fake.threads = n; }
 tinyasr_file* tinyasr_file_new(const tinyasr_models* m, const char* lang, uint32_t beam, char* err, size_t n) {
-  assert(m && beam == 4);
+  assert(m && beam == 1);
   if (fake.failFile) { std::snprintf(err, n, "bad language"); return nullptr; }
   fake.lang = lang;
   ++fake.files;
@@ -132,6 +132,15 @@ static void stopsWhenAskedAndKeepsTheModel() {
   run(e);
   assert(fake.loads == 1);
 }
+static void refusesAllWorkOnceStopped() {
+  fake = {};
+  tiny::Engine e;
+  fails("E_CANCELLED", [&] { run(e, 10 * 32000, "a", "vad", [&](double p) { if (p > 0) e.stop(); return true; }); });
+  assert(fake.pushes == 1);
+  e.release();
+  fails("E_CANCELLED", [&] { run(e); });
+  assert(fake.loads == 1);  // no model is loaded for work nobody waits for
+}
 static void reportsFailuresAndRecovers() {
   fake = {};
   tiny::Engine e;
@@ -157,6 +166,7 @@ int main() {
   reloadsOnlyWhenAPathChanges();
   reportsProgress();
   stopsWhenAskedAndKeepsTheModel();
+  refusesAllWorkOnceStopped();
   reportsFailuresAndRecovers();
   std::remove("test.pcm");
   std::puts("engine: all cases ran");

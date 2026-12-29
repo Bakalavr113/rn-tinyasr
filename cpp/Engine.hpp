@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <tinyasr.h>
 #include <fstream>
 #include <functional>
@@ -14,15 +15,19 @@ using std::runtime_error;
 // Called on the worker with the recognized share of the recording, 0 to 1. Return false to cancel.
 // A cancel takes effect after the piece being decoded, not at once.
 using Progress = std::function<bool(double)>;
-// Owned by one serial worker. Targets little-endian Android and iOS.
+// Owned by one serial worker; only stop() may be called from another thread. Targets little-endian Android and iOS.
 class Engine {
   std::unique_ptr<tinyasr_models, decltype(&tinyasr_free)> model{nullptr, tinyasr_free};
   string modelPath, vadPath;
+  std::atomic_bool stopped{false};
 public:
+  // For good: the module is going away. Running work ends after the piece being decoded.
+  void stop() { stopped = true; }
   void release() { model.reset(); modelPath.clear(); vadPath.clear(); }
 
   string run(const string& path, const string& vad, const string& lang, const string& pcm,
              const Progress& progress = {}) {
+    if (stopped) throw runtime_error("E_CANCELLED");
     std::ifstream stream(pcm, std::ios::binary | std::ios::ate);
     const std::streamoff bytes = stream.tellg();
     if (bytes <= 0 || bytes % 2) throw runtime_error("E_PCM");
@@ -38,11 +43,12 @@ public:
       tinyasr_set_threads(model.get(), 1);
     }
     std::unique_ptr<tinyasr_file, decltype(&tinyasr_file_free)> file(
-      tinyasr_file_new(model.get(), lang.c_str(), 4, err, sizeof err), tinyasr_file_free);
+      tinyasr_file_new(model.get(), lang.c_str(), 1, err, sizeof err), tinyasr_file_free);
     if (!file) throw runtime_error(string("E_SESSION ") + err);
     const double seconds = bytes / 32000.0;
     auto report = [&](double position) {
-      if (progress && !progress(std::min(position / seconds, 1.0))) throw runtime_error("E_CANCELLED");
+      const bool goOn = !progress || progress(std::min(position / seconds, 1.0));
+      if (!goOn || stopped) throw runtime_error("E_CANCELLED");
     };
     string result = "[";
     auto drain = [&] {
