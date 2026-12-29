@@ -24,7 +24,7 @@ unexecuted check as passed.
 - Every promise settles exactly once, and the busy flag is cleared on every path.
 - No C++ exception crosses JNI or Objective-C. Rust panics abort the process, so
   validate input before calling TinyASR.
-- C API objects are owned by `unique_ptr`. Strings returned by a session are
+- C API objects are owned by `unique_ptr`. Strings returned by a file are
   valid only until its next call; copy them.
 - Android and iOS expose the same methods, error codes and results.
 - Runtime code makes no network calls and never logs audio, transcripts or paths.
