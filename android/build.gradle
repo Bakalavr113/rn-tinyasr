@@ -1,0 +1,18 @@
+apply plugin: 'com.android.library'
+apply plugin: 'com.facebook.react'
+react {
+  jsRootDir = file("../src")
+  libraryName = "TinyASRSpec"
+  codegenJavaPackageName = "dev.tinyasr"
+}
+android {
+  namespace "dev.tinyasr"
+  compileSdk rootProject.ext.compileSdkVersion
+  defaultConfig {
+    minSdk 24
+    consumerProguardFiles "consumer-rules.pro"
+    externalNativeBuild { cmake { cppFlags "-std=c++17 -fexceptions" } }
+  }
+  externalNativeBuild { cmake { path "CMakeLists.txt" } }
+}
+dependencies { implementation "com.facebook.react:react-android" }

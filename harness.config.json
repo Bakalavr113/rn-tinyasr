@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "checks": [
+    { "name": "engine", "cmd": ["sh", "tests/check.sh"], "timeoutSec": 60 }
+  ],
+  "tests": ["/tests/**", "**/*.{test,spec}.*", "**/__tests__/**"],
+  "rules": ["/tests/check.sh", "/vendor/**", "/AGENTS.md", "/CLAUDE.md", "/.codex/**", "/.gitignore"],
+  "commands": [
+    { "verdict": "ask", "pattern": "\\b(npm|yarn|pnpm)\\s+publish\\b|\\bpod\\s+trunk\\s+push\\b", "reason": "Publishing is a release decision of the owner." }
+  ]
+}
