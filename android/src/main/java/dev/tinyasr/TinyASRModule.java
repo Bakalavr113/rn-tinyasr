@@ -32,15 +32,19 @@ final class TinyASRModule extends NativeTinyASRSpec {
   private synchronized void submit(Promise promise, Callable<Object> task) {
     if (worker.isShutdown()) { promise.reject("E_ASR", "E_CANCELLED"); return; }
     if (!busy.compareAndSet(false, true)) { promise.reject("E_BUSY", "Busy"); return; }
-    worker.execute(() -> {
-      Object result;
-      try { result = task.call(); }
-      catch (Throwable e) {
-        busy.set(false); promise.reject("E_ASR", e.getMessage(), e); return;
-      }
-      busy.set(false);
-      promise.resolve(result);
-    });
+    try {
+      worker.execute(() -> {
+        Object result;
+        try { result = task.call(); }
+        catch (Throwable e) { fail(promise, e); return; }
+        busy.set(false);
+        promise.resolve(result);
+      });
+    } catch (Throwable e) { fail(promise, e); } // the worker thread could not start
+  }
+  private void fail(Promise promise, Throwable e) {
+    busy.set(false);
+    promise.reject("E_ASR", e.getMessage(), e);
   }
   private static byte[] utf(String s) { return s.getBytes(StandardCharsets.UTF_8); }
   @Override public void transcribe(String model, String vad, String language, String pcm, Promise promise) {
@@ -51,11 +55,14 @@ final class TinyASRModule extends NativeTinyASRSpec {
     submit(promise, () -> { clear(); return true; });
   }
   @Override public synchronized void invalidate() {
-    if (!worker.isShutdown()) {
-      if (handle != 0) stopEngine(handle);
-      worker.execute(this::clear);
+    try {
+      if (handle != 0 && !worker.isShutdown()) {
+        stopEngine(handle);
+        worker.execute(this::clear);
+      }
+    } finally {
       worker.shutdown();
+      super.invalidate();
     }
-    super.invalidate();
   }
 }

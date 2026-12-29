@@ -12,6 +12,9 @@ android {
     minSdk 24
     consumerProguardFiles "consumer-rules.pro"
     externalNativeBuild { cmake { cppFlags "-std=c++17 -fexceptions" } }
+    // React Native applies this property to the app module only.
+    def archs = rootProject.findProperty("reactNativeArchitectures")
+    if (archs) ndk { abiFilters(*archs.split(",")*.trim()) }
   }
   externalNativeBuild { cmake { path "CMakeLists.txt" } }
 }

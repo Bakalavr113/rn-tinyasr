@@ -5,6 +5,7 @@
 @implementation RNTinyASR {
   tiny::Engine _engine;
   std::atomic_bool _busy;
+  std::atomic_bool _closed;
   dispatch_queue_t _worker;
 }
 RCT_EXPORT_MODULE(TinyASR)
@@ -12,6 +13,7 @@ RCT_EXPORT_MODULE(TinyASR)
 - (instancetype)init {
   if ((self = [super init])) {
     _busy.store(false);
+    _closed.store(false);
     _worker = dispatch_queue_create("dev.tinyasr.worker",
       dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
   }
@@ -19,6 +21,7 @@ RCT_EXPORT_MODULE(TinyASR)
 }
 - (void)transcribe:(NSString *)model vad:(NSString *)vad language:(NSString *)language
                pcm:(NSString *)pcm resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  if (_closed.load()) { reject(@"E_ASR", @"E_CANCELLED", nil); return; }
   if (_busy.exchange(true)) { reject(@"E_BUSY", @"Busy", nil); return; }
   dispatch_async(_worker, ^{
     try {
@@ -32,6 +35,7 @@ RCT_EXPORT_MODULE(TinyASR)
   });
 }
 - (void)unload:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  if (_closed.load()) { reject(@"E_ASR", @"E_CANCELLED", nil); return; }
   if (_busy.exchange(true)) { reject(@"E_BUSY", @"Busy", nil); return; }
   dispatch_async(_worker, ^{
     self->_engine.release();
@@ -40,6 +44,7 @@ RCT_EXPORT_MODULE(TinyASR)
   });
 }
 - (void)invalidate {
+  _closed.store(true);
   _engine.stop();
   dispatch_async(_worker, ^{ self->_engine.release(); });
 }

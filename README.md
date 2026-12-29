@@ -7,7 +7,7 @@ Private architecture prototype for React Native New Architecture. No published p
 Build [TinyASR](https://github.com/dkaraush/tinyasr) API 10 with the c-api feature and std. The pinned revision is in vendor/ENGINE_VERSION; build binaries from exactly that commit. Check distribution terms for engine and models before publishing.
 
 - vendor/include/tinyasr.h is committed and comes from the pinned revision. Do not edit it.
-- Android needs vendor/android/<ABI>/libtinyasr.a for each enabled ABI. Start with arm64-v8a. Example from the engine checkout with cargo-ndk and the Android NDK installed, run `cargo ndk -t arm64-v8a -P 24 build --release --features c-api`. Copy target/aarch64-linux-android/release/libtinyasr.a.
+- Android needs vendor/android/<ABI>/libtinyasr.a for each enabled ABI. Start with arm64-v8a and set `reactNativeArchitectures=arm64-v8a` in the app's gradle.properties, otherwise the build looks for the engine of every ABI. Example from the engine checkout with cargo-ndk and the Android NDK installed, run `cargo ndk -t arm64-v8a -P 24 build --release --features c-api`. Copy target/aarch64-linux-android/release/libtinyasr.a.
 - iOS needs vendor/TinyASR.xcframework. Build with `cargo build --release --features c-api --target aarch64-apple-ios` and repeat for aarch64-apple-ios-sim. Use `xcodebuild -create-xcframework -library target/aarch64-apple-ios/release/libtinyasr.a -library target/aarch64-apple-ios-sim/release/libtinyasr.a -output TinyASR.xcframework`.
 - Install locally in a New Architecture app, run pod install and rebuild. Expo requires a custom native build. Verify autolinking and ABI support before release.
 
