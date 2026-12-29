@@ -17,11 +17,14 @@ audio, paths to customer data or secrets. Keep permissions and hooks enabled.
 The positional USD target applies to one print session including subagents.
 It is an estimate and can be exceeded. The CLI also gets 16 turns and a
 10 minute process timeout. No retries. stdout contains only counters and
-a fresh run ID. Model answers are discarded. Use interactive mode for reports.
+a fresh run ID. Tokens are summed over all models and include subagents.
+num_turns covers the main session only. null means the CLI did not report it.
+Model answers are discarded. Use interactive mode for reports.
 A failed CLI result exits nonzero even when it carries usage. A missing result
 leaves a gap, never assume zero cost. ok means CLI completion, not verification.
-Compare equal tasks at the same revision with and without delegation across
-several runs. Include failed runs in spend and divide by verified successes.
+If permission_denials is above 0, the run may have finished without doing the
+work. The wrapper cannot turn delegation off or grant permissions. To compare
+with and without delegation, follow docs/agent-evaluation.md.
 
 ## Isolated native verification
 
