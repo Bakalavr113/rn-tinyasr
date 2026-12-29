@@ -16,3 +16,13 @@ jobs:
       - name: JNI headers must exist, so the JNI check cannot be skipped
         run: test -f "$JAVA_HOME/include/jni.h"
       - run: sh tests/check.sh
+  sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node --test ops/run.test.mjs
+      - run: docker build -t tinyasr-check:local - < ops/Dockerfile
+      - run: sh ops/check.sh
