@@ -1,56 +1,140 @@
 // A fake TinyASR for the module tests. The paths and the language choose what happens.
-// Pushes sleep, so that a test can act while a recording is being transcribed.
+// A test can hold the worker at one point of the engine, act, and let it go on. Nothing here sleeps.
+// Every engine must use its own model path: calls and models are checked per path, because
+// two engines may run at once, but the calls of one engine may not overlap.
 #include <tinyasr.h>
-#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <thread>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
 
-struct tinyasr_models { bool slow; };
-struct tinyasr_file { int ready = 0; size_t heard = 0; };
-static std::atomic_int calls{0}, models{0};
-// One serial worker per engine, and the tests run one engine at a time: calls never overlap.
+struct tinyasr_models { std::string path; int files = 0; };
+struct tinyasr_file { tinyasr_models* model; int ready = 0; size_t heard = 0; bool finished = false; };
+
+static std::mutex lock;
+static std::condition_variable changed;
+static std::map<std::string, int> running, live;
+static std::set<const void*> objects;  // models and files that are not freed yet
+static int models = 0, loads = 0, pushes = 0;
+static int point = 0;  // where the next call stops; 0: nowhere
+static bool held = false, released = true;
+
+[[noreturn]] static void die(const char* why) { std::fprintf(stderr, "%s\n", why); std::abort(); }
+static bool wait(std::unique_lock<std::mutex>& l, const bool& flag) {
+  return changed.wait_for(l, std::chrono::seconds(8), [&] { return flag; });
+}
 struct Call {
-  Call() { if (calls++) { std::fputs("concurrent engine calls\n", stderr); std::abort(); } }
-  ~Call() { --calls; }
+  const std::string path;
+  Call(std::string p, int where) : path(std::move(p)) {
+    std::unique_lock<std::mutex> l(lock);
+    if (running[path]++) die("concurrent calls of one engine");
+    if (where != point) return;
+    point = 0;  // only the first call stops: another engine passes
+    held = true;
+    changed.notify_all();
+    if (!wait(l, released)) die("a held engine was never let go");
+    held = false;
+  }
+  ~Call() { std::lock_guard<std::mutex> l(lock); --running[path]; }
 };
-extern "C" int fake_models() { return models; }
-// ModuleTest.models(), written without jni.h because the iOS test compiles this file too.
-extern "C" __attribute__((visibility("default"))) int32_t Java_dev_tinyasr_ModuleTest_models(void*, void*) {
-  return models;
+static void created(const void* p) { std::lock_guard<std::mutex> l(lock); objects.insert(p); }
+static void destroyed(const void* p) {
+  std::lock_guard<std::mutex> l(lock);
+  if (!objects.erase(p)) die("freed twice");
+}
+template <class T> static T* alive(T* p) {
+  std::lock_guard<std::mutex> l(lock);
+  if (!objects.count(p)) die("a call on a freed object");
+  return p;
+}
+
+enum { LOAD = 1, PUSH, NEXT, FINISH, FREE };  // as in the tests
+extern "C" {
+void fake_hold(int where) { std::lock_guard<std::mutex> l(lock); point = where; held = released = false; }
+bool fake_held() { std::unique_lock<std::mutex> l(lock); return wait(l, held); }
+void fake_go() { std::lock_guard<std::mutex> l(lock); released = true; changed.notify_all(); }
+int fake_models() { std::lock_guard<std::mutex> l(lock); return models; }
+int fake_loads() { std::lock_guard<std::mutex> l(lock); return loads; }
+int fake_pushes() { std::lock_guard<std::mutex> l(lock); return pushes; }
+// The native methods of ModuleTest, written without jni.h because the iOS test compiles this file too.
+#define JAVA(type, name) __attribute__((visibility("default"))) type Java_dev_tinyasr_ModuleTest_##name
+JAVA(void, hold)(void*, void*, int32_t where) { fake_hold(where); }
+JAVA(uint8_t, held)(void*, void*) { return fake_held(); }
+JAVA(void, go)(void*, void*) { fake_go(); }
+JAVA(int32_t, models)(void*, void*) { return fake_models(); }
+JAVA(int32_t, loads)(void*, void*) { return fake_loads(); }
+JAVA(int32_t, pushes)(void*, void*) { return fake_pushes(); }
 }
 
 uint32_t tinyasr_version() { return 10; }
 tinyasr_models* tinyasr_load_file(const char* path, const char*, char* err, size_t n) {
-  Call c;
-  if (std::strstr(path, "bad")) { std::snprintf(err, n, "bad model"); return nullptr; }
-  ++models;
-  return new tinyasr_models{std::strstr(path, "slow") != nullptr};
+  Call c(path, LOAD);
+  std::ifstream(path).peek();  // as upstream: opened by path, may block
+  {
+    std::lock_guard<std::mutex> l(lock);
+    ++loads;
+    if (live[path]) die("one engine holds two models");
+    if (std::strstr(path, "bad")) { std::snprintf(err, n, "bad model"); return nullptr; }
+    ++live[path];
+    ++models;
+  }
+  auto m = new tinyasr_models{path};
+  created(m);
+  return m;
 }
 void tinyasr_free(tinyasr_models* m) {
+  const std::string path = alive(m)->path;
   {
-    Call c;
-    if (m->slow) std::this_thread::sleep_for(std::chrono::seconds(1));
+    Call c(path, FREE);
+    if (m->files) die("a model was freed before its file");
+    destroyed(m);
     delete m;
   }
-  --models;  // last, so that a test that sees 0 may start another engine
+  // After the call has ended: a test that sees no model may use the path again.
+  std::lock_guard<std::mutex> l(lock);
+  --live[path];
+  --models;
 }
-void tinyasr_set_threads(tinyasr_models*, uint32_t) {}
-tinyasr_file* tinyasr_file_new(const tinyasr_models*, const char* lang, uint32_t, char* err, size_t n) {
-  Call c;
-  if (std::strcmp(lang, "uk")) { std::snprintf(err, n, "no such language"); return nullptr; }
-  return new tinyasr_file;
+void tinyasr_set_threads(tinyasr_models* m, uint32_t) { alive(m); }
+tinyasr_file* tinyasr_file_new(const tinyasr_models* model, const char* lang, uint32_t, char* err, size_t n) {
+  auto m = const_cast<tinyasr_models*>(alive(model));
+  Call c(m->path, -1);
+  // As upstream, the reason names the languages of the model.
+  if (std::strcmp(lang, "uk") && std::strcmp(lang, "no-Bokmål")) {
+    std::snprintf(err, n, "no such language, only: uk, no-Bokmål 🙂");
+    return nullptr;
+  }
+  ++m->files;
+  auto f = new tinyasr_file{m};
+  created(f);
+  return f;
 }
-void tinyasr_file_free(tinyasr_file* f) { delete f; }
+void tinyasr_file_free(tinyasr_file* f) {
+  Call c(alive(f)->model->path, -1);
+  --alive(f->model)->files;
+  destroyed(f);
+  delete f;
+}
 void tinyasr_file_push(tinyasr_file* f, const float*, size_t n) {
-  Call c;
+  Call c(alive(f)->model->path, PUSH);
+  if (f->finished) die("a push after the finish");
   f->heard += n;
-  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  std::lock_guard<std::mutex> l(lock);
+  ++pushes;
 }
-void tinyasr_file_finish(tinyasr_file* f) { f->ready = 1; }
+void tinyasr_file_finish(tinyasr_file* f) {
+  Call c(alive(f)->model->path, FINISH);
+  f->finished = true;
+  f->ready = 1;
+}
 const char* tinyasr_file_next(tinyasr_file* f) {
+  Call c(alive(f)->model->path, NEXT);
   return f->ready-- > 0 ? "[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":1}]" : nullptr;
 }
-float tinyasr_file_position(const tinyasr_file* f) { return f->heard / 16000.f; }
+float tinyasr_file_position(const tinyasr_file* f) { return alive(f)->heard / 16000.f; }

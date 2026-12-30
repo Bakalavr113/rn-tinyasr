@@ -25,12 +25,17 @@ final class TinyASRModule extends NativeTinyASRSpec {
     }
     return handle;
   }
-  private synchronized void clear() {
-    if (handle != 0) destroyEngine(handle);
-    handle = 0;
+  // Freed outside the lock: invalidate() must not wait for a model to be freed.
+  private void clear() {
+    long old;
+    synchronized (this) {
+      old = handle;
+      handle = 0;
+    }
+    if (old != 0) destroyEngine(old);
   }
   private void submit(Promise promise, Callable<Object> task) {
-    // Answered without the lock: the worker holds it while it frees a model.
+    // Answered without the lock: the worker holds it while it loads the library.
     if (busy.get() && !worker.isShutdown()) { promise.reject("E_BUSY", "Busy"); return; }
     enqueue(promise, task);
   }

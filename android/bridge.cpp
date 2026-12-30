@@ -7,10 +7,40 @@ static std::string utf(JNIEnv* env, jbyteArray input) {
   env->GetByteArrayRegion(input, 0, value.size(), reinterpret_cast<jbyte*>(value.data()));
   return value;
 }
-// ThrowNew takes modified UTF-8 and may abort on anything else, so only ASCII goes through.
-static void raise(JNIEnv* env, std::string message) {
-  for (char& c : message) if (c < 0x20 || c > 0x7e) c = '?';
-  env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), message.c_str());
+// Called from catch blocks: nothing here may allocate in C++ or throw.
+// ThrowNew takes modified UTF-8 and may abort on anything else: a character of four bytes becomes two
+// surrogates of three bytes each, and every byte that is not UTF-8 a '?'.
+static void raise(JNIEnv* env, const char* message) noexcept {
+  if (env->ExceptionCheck()) return;
+  char text[1024];  // the engine's reasons are under 512 bytes and grow by half at most
+  size_t n = 0;
+  const auto put = [&](uint32_t c) {
+    text[n++] = static_cast<char>(0xE0 | c >> 12);
+    text[n++] = static_cast<char>(0x80 | (c >> 6 & 0x3F));
+    text[n++] = static_cast<char>(0x80 | (c & 0x3F));
+  };
+  for (auto at = reinterpret_cast<const unsigned char*>(message); *at && n + 6 < sizeof text;) {
+    static const uint32_t least[] = {0, 0x80, 0x800, 0x10000};  // by the number of bytes that follow
+    const int follow = *at < 0x80 ? 0 : *at < 0xC0 ? -1 : *at < 0xE0 ? 1 : *at < 0xF0 ? 2 : *at < 0xF8 ? 3 : -1;
+    uint32_t c = follow > 0 ? *at & 0x3F >> follow : *at;
+    int got = 0;
+    while (got < follow && (at[got + 1] & 0xC0) == 0x80) c = c << 6 | (at[++got] & 0x3F);
+    if (got != follow || c < least[follow] || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000)) {
+      text[n++] = '?';
+      ++at;
+      continue;
+    }
+    if (follow == 3) {
+      put(0xD800 + ((c - 0x10000) >> 10));
+      put(0xDC00 + ((c - 0x10000) & 0x3FF));
+    } else {
+      for (int i = 0; i <= follow; ++i) text[n++] = static_cast<char>(at[i]);
+    }
+    at += follow + 1;
+  }
+  text[n] = '\0';
+  // Without the class or the memory for it, Java's own exception is already pending.
+  if (const auto type = env->FindClass("java/lang/IllegalStateException")) env->ThrowNew(type, text);
 }
 extern "C" JNIEXPORT jlong JNICALL Java_dev_tinyasr_TinyASRModule_createEngine(JNIEnv* env, jclass) {
   auto ptr = new(std::nothrow) Engine;

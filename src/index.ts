@@ -7,7 +7,8 @@ export async function transcribe({model, vad, language, pcm}: Request): Promise<
   for (const path of [model, vad, pcm]) {
     if (!path.startsWith('/') || path.includes('\0')) throw Error('Expected absolute local path');
   }
-  if (!/^[a-z]{2,3}(-[A-Za-z]+)*$/.test(language)) throw Error('Expected one language');
+  // Latin letters with marks too: the engine has "no-Bokmål".
+  if (!/^[a-z]{2,3}(-[A-Za-zÀ-ÖØ-öø-ÿ]+)*$/.test(language)) throw Error('Expected one language');
   const batches = JSON.parse(await Native.transcribe(model, vad, language, pcm));
   const words: Word[] = [];
   for (const batch of batches) for (const event of batch) {

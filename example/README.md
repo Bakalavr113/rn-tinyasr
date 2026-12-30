@@ -26,10 +26,16 @@ recording is spoken by the macOS voice Lesya. To use your own (wav, m4a, mp3):
 sh setup.sh all path/to/recording.m4a
 ```
 
+The path may be relative to the folder you call the script from. The script can be run again
+at any time: it keeps a valid `models/sample.pcm`, makes a damaged one again, and replaces
+models, libraries and the framework only when the new ones are complete. Do not run it twice
+at once.
+
 Rebuild the app afterwards. An iPhone also needs a signing team: open `ios/*.xcworkspace`
 once and choose it under Signing & Capabilities.
 
-Android builds are arm64 only: phones, and emulators on Apple Silicon.
+Android builds are arm64 only: phones, and emulators on Apple Silicon. iOS builds are arm64
+only too: iPhones, and simulators on Apple Silicon, not Intel Macs.
 
 ## Measure
 

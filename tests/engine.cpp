@@ -2,8 +2,23 @@
 #include "Engine.hpp"
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <new>
 #include <vector>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static size_t largest = 0;  // the largest allocation since it was set to 0
+void* operator new(size_t n) {
+  largest = std::max(largest, n);
+  if (void* p = std::malloc(n)) return p;
+  throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
 
 struct tinyasr_models {};
 struct tinyasr_file {};
@@ -13,13 +28,15 @@ struct Fake {
   bool failLoad = false, failFile = false;
   std::string reply = R"([{"text":"a"}])";
   int loads = 0, frees = 0, files = 0, pushes = 0, finishes = 0, ready = 0;
+  int perPush = 1, perFinish = 1;  // pieces completed by a push and by the finish
   uint32_t threads = 0;
   std::string lang, borrowed;
   std::vector<float> heard;
 } fake;
 
 uint32_t tinyasr_version() { return fake.version; }
-tinyasr_models* tinyasr_load_file(const char*, const char*, char* err, size_t n) {
+tinyasr_models* tinyasr_load_file(const char* asr, const char* vad, char* err, size_t n) {
+  for (const char* path : {vad, asr}) std::ifstream(path).peek();  // as upstream: opened by path, may block
   assert(fake.loads == fake.frees);  // never two models in memory
   if (fake.failLoad) { std::snprintf(err, n, "bad model"); return nullptr; }
   ++fake.loads;
@@ -42,10 +59,10 @@ void tinyasr_file_push(tinyasr_file* f, const float* p, size_t n) {
   assert(fake.finishes == 0);
   assert(fake.ready == 0);
   ++fake.pushes;
-  ++fake.ready;  // every push completes one piece
+  fake.ready += fake.perPush;
   fake.heard.insert(fake.heard.end(), p, p + n);
 }
-void tinyasr_file_finish(tinyasr_file* f) { assert(f && fake.ready == 0); ++fake.finishes; ++fake.ready; }
+void tinyasr_file_finish(tinyasr_file* f) { assert(f && fake.ready == 0); ++fake.finishes; fake.ready += fake.perFinish; }
 const char* tinyasr_file_next(tinyasr_file* f) {
   assert(f);
   fake.borrowed.assign(fake.borrowed.size(), '#');  // the previous string is no longer valid
@@ -170,7 +187,136 @@ static void reportsFailuresAndRecovers() {
   assert(run(e) == R"([[{"type":"commit","words":[]}],[{"type":"commit","words":[]}]])");
 }
 
+// Runs in a child process with a deadline: a blocked open() cannot be interrupted from inside.
+template <class F> static void returnsInTime(F&& f) {
+  std::fflush(nullptr);
+  const pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    alarm(5);
+    f();
+    _exit(0);
+  }
+  int status = 0;
+  assert(waitpid(child, &status, 0) == child);
+  assert(status == 0);
+}
+static int nextDescriptor() { const int fd = dup(0); close(fd); return fd; }
+static void neverWaitsForAPipe() {
+  std::filesystem::remove("pipe");
+  std::filesystem::remove("link");
+  assert(mkfifo("pipe", 0600) == 0);
+  std::filesystem::create_symlink("pipe", "link");
+  for (const char* pipe : {"pipe", "link"}) {
+    returnsInTime([&] {
+      fake = {};
+      tiny::Engine e;
+      const int fd = nextDescriptor();
+      fails("E_PCM", [&] { e.run("a", "vad", "uk", pipe); });
+      assert(fake.loads == 0);
+      assert(nextDescriptor() == fd);
+      run(e);
+    });
+    returnsInTime([&] {
+      fake = {};
+      tiny::Engine e;
+      run(e);
+      fails("E_MODEL model file: not a regular file", [&] { run(e, 2, pipe); });
+      assert(fake.loads == fake.frees);
+      run(e);
+    });
+    returnsInTime([&] {
+      fake = {};
+      tiny::Engine e;
+      fails("E_MODEL vad file: not a regular file", [&] { run(e, 2, "a", pipe); });
+      run(e);
+      assert(fake.loads == 1);
+    });
+  }
+  std::filesystem::remove("pipe");
+  std::filesystem::remove("link");
+}
+static void acceptsRegularFilesOnly() {
+  fake = {};
+  tiny::Engine e;
+  const int fd = nextDescriptor();
+  std::filesystem::create_directory("folder");
+  fails("E_PCM", [&] { e.run("a", "vad", "uk", "folder"); });
+  fails("E_PCM", [&] { e.run("a", "vad", "uk", "missing"); });
+  assert(fake.loads == 0);
+  const std::string name = "folder/запис 🙂.pcm";
+  std::ofstream(name, std::ios::binary) << std::string(4, '\0');
+  std::filesystem::create_symlink("запис 🙂.pcm", "folder/link");
+  for (const auto& path : {name, std::string("folder/link")}) {
+    fake.finishes = 0;
+    fake.heard.clear();
+    e.run(name, name, "uk", path);  // models are regular files too
+    assert(fake.heard.size() == 2);
+  }
+  assert(nextDescriptor() == fd);
+  std::filesystem::remove_all("folder");
+}
+static void limitsTheVadFile() {
+  fake = {};
+  tiny::Engine e;
+  std::ofstream("big").put('x');
+  std::filesystem::resize_file("big", 16 * 1024 * 1024);
+  run(e, 2, "a", "big");
+  std::filesystem::resize_file("big", 16 * 1024 * 1024 + 1);
+  run(e, 2, "big", "vad");  // only the VAD file is read into memory whole
+  fails("E_MODEL vad file: larger than 16 MiB", [&] { run(e, 2, "a", "big"); });
+  assert(fake.loads == 2);
+  assert(fake.frees == 2);
+  run(e);
+  std::filesystem::remove("big");
+}
+static std::string pieces(int n) {
+  std::string all = "[";
+  for (int i = 0; i < n; ++i) all += (i ? "," : "") + kPiece;
+  return all + "]";
+}
+static void joinsAnyNumberOfPieces() {
+  for (int push : {0, 1, 3}) for (int finish : {0, 1, 3}) {
+    fake = {};
+    fake.perPush = push;
+    fake.perFinish = finish;
+    tiny::Engine e;
+    double last = -1;
+    assert(run(e, 2 * 32000, "a", "vad", [&](double p) { last = p; return true; }) == pieces(2 * push + finish));
+    assert(last == 1);  // also when the recording ends in silence and nothing is recognized
+  }
+}
+static void limitsTheOutput() {
+  const size_t limit = 1024 * 1024;  // before the closing bracket
+  fake = {};
+  const size_t extra = pieces(1).size() - 1 - fake.reply.size();
+  fake.perFinish = 0;
+  tiny::Engine e;
+  fake.reply = std::string(limit - extra, ' ');
+  assert(run(e).size() == limit + 1);
+  fake.reply += ' ';
+  fails("E_OUTPUT_LIMIT", [&] { run(e); });
+  fake.reply = "[]";
+  run(e);
+  assert(fake.loads == 1);
+}
+static void returnsTheOutputWithoutACopy() {
+  fake = {};
+  fake.perFinish = 0;
+  fake.reply = std::string(900 * 1024, ' ');
+  tiny::Engine e;
+  const auto out = run(e, 2, "a", "vad", [](double p) { if (p == 1) largest = 0; return true; });
+  assert(out.size() > 900 * 1024);
+  assert(largest < 4096);
+}
+
 int main() {
+  neverWaitsForAPipe();
+  acceptsRegularFilesOnly();
+  limitsTheVadFile();
+  joinsAnyNumberOfPieces();
+  limitsTheOutput();
+  returnsTheOutputWithoutACopy();
   rejectsBadPcm();
   feedsScaledSamplesInChunks();
   readsRecordingsOfAnyLength();
