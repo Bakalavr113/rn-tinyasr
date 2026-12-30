@@ -29,7 +29,12 @@ final class TinyASRModule extends NativeTinyASRSpec {
     if (handle != 0) destroyEngine(handle);
     handle = 0;
   }
-  private synchronized void submit(Promise promise, Callable<Object> task) {
+  private void submit(Promise promise, Callable<Object> task) {
+    // Answered without the lock: the worker holds it while it frees a model.
+    if (busy.get() && !worker.isShutdown()) { promise.reject("E_BUSY", "Busy"); return; }
+    enqueue(promise, task);
+  }
+  private synchronized void enqueue(Promise promise, Callable<Object> task) {
     if (worker.isShutdown()) { promise.reject("E_ASR", "E_CANCELLED"); return; }
     if (!busy.compareAndSet(false, true)) { promise.reject("E_BUSY", "Busy"); return; }
     try {

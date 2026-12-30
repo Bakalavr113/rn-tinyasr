@@ -16,3 +16,4 @@ jobs:
       - name: JNI headers must exist, so the JNI check cannot be skipped
         run: test -f "$JAVA_HOME/include/jni.h"
       - run: sh tests/check.sh
+      - run: sh tests/modules.sh

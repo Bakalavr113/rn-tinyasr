@@ -1,7 +1,7 @@
 Pod::Spec.new do |s|
   s.name = 'RNTinyASR'
   s.version = '0.0.1-alpha.0'
-  s.summary = 'Local short-form speech recognition'
+  s.summary = 'On-device transcription of audio files'
   s.homepage = 'https://github.com/dkaraush/tinyasr'
   s.author = 'RNTinyASR contributors'
   s.license = 'UNLICENSED'

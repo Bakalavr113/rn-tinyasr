@@ -1,6 +1,6 @@
 # react-native-tinyasr
 
-Private architecture prototype for React Native New Architecture. No published package, bundled weights or compiled Rust libraries. The podspec git URL is reserved as a placeholder for a future repository. Use a local path dependency.
+Private architecture prototype for React Native New Architecture. No published package, bundled weights or compiled Rust libraries. Install it as a local path dependency.
 
 ## Native setup
 
@@ -26,6 +26,11 @@ await release();
 
 A per-module serial worker owns one C++ engine. Reject concurrent calls with E_BUSY. Replace models by path, release before overwriting files. Recordings are read in one-second chunks, so length is limited only by the accumulated JSON, roughly 1 MiB or a few hours of speech. The C++ engine reports progress and can cancel after the piece being decoded; neither is exposed to JavaScript yet. Reloading the app stops running work and frees the model. JS receives one JSON payload and returns the words. Profile JSON parsing before adding longer recordings. No microphone capture, automatic model management or background lifecycle policy yet.
 
-Run `sh tests/check.sh`. Set JAVA_HOME to a full JDK with include/jni.h to syntax-check JNI too; Android Studio's bundled runtime has no such header. The fake C API tests buffering and lifetime only. Codegen was checked with 0.83.1. Full native builds and actual recognition are pending.
+Run `sh tests/check.sh`. Set JAVA_HOME to a full JDK with include/jni.h to syntax-check JNI too; Android Studio's bundled runtime has no such header. The fake C API tests buffering and lifetime only.
+
+- `sh tests/modules.sh` runs the real Android and iOS modules on your computer with stand-ins for React Native and a fake engine: the same answers and errors on both, one answer per promise, cleanup on reload. The iOS part needs macOS, so CI runs only the Android part.
+- `node --experimental-strip-types --test tests/index.test.mjs` tests the JavaScript layer. It needs Node 22.13 or newer and does not run in CI.
+
+An arm64 Android build passed in a minimal Gradle app with React Native 0.88.1 and NDK 27.1. The library uses the app's `ndkVersion`. An Xcode build, a full React Native app and recognition on a phone have not been checked.
 
 Before enabling live capture, measure release builds on a 2–3 GB Android phone and the oldest supported iPhone. Use identical Ukrainian clips of 3, 10 and 30 seconds, including silence and noise. Log cold load, warm p50/p95 decode time divided by audio duration, peak RSS, dropped frames and word error rate across 30 runs. Establish a baseline first, then set thresholds from measured variation. Compare one vs two threads and beam 1 vs 4 before changing defaults. For live audio, use a bounded native ring buffer, report overruns and coalesce partial results.
