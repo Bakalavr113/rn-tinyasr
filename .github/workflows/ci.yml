@@ -17,3 +17,4 @@ jobs:
         run: test -f "$JAVA_HOME/include/jni.h"
       - run: sh tests/check.sh
       - run: sh tests/modules.sh
+      - run: sh tests/setup.sh
