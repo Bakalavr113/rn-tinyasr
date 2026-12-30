@@ -15,6 +15,7 @@
 #include <string>
 
 struct tinyasr_models { std::string path; int files = 0; };
+struct tinyasr_session { tinyasr_models* model; size_t heard = 0; std::string json; };
 struct tinyasr_file { tinyasr_models* model; int ready = 0; size_t heard = 0; bool finished = false; };
 
 static std::mutex lock;
@@ -54,7 +55,7 @@ template <class T> static T* alive(T* p) {
   return p;
 }
 
-enum { LOAD = 1, PUSH, NEXT, FINISH, FREE };  // as in the tests
+enum { LOAD = 1, PUSH, NEXT, FINISH, FREE, HEAR };  // as in the tests
 extern "C" {
 void fake_hold(int where) { std::lock_guard<std::mutex> l(lock); point = where; held = released = false; }
 bool fake_held() { std::unique_lock<std::mutex> l(lock); return wait(l, held); }
@@ -92,7 +93,7 @@ void tinyasr_free(tinyasr_models* m) {
   const std::string path = alive(m)->path;
   {
     Call c(path, FREE);
-    if (m->files) die("a model was freed before its file");
+    if (m->files) die("a model was freed before its file or session");
     destroyed(m);
     delete m;
   }
@@ -138,3 +139,35 @@ const char* tinyasr_file_next(tinyasr_file* f) {
   return f->ready-- > 0 ? "[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":1}]" : nullptr;
 }
 float tinyasr_file_position(const tinyasr_file* f) { return alive(f)->heard / 16000.f; }
+
+// Live: the first push brings a word that is not final, the end makes it final, with the seconds heard.
+tinyasr_session* tinyasr_session_new(const tinyasr_models* model, const char* lang, double (*)(), uint32_t, int,
+                                     char* err, size_t n) {
+  auto m = const_cast<tinyasr_models*>(alive(model));
+  Call c(m->path, -1);
+  if (std::strcmp(lang, "uk")) { std::snprintf(err, n, "no such language, only: uk, no-Bokmål 🙂"); return nullptr; }
+  ++m->files;
+  auto s = new tinyasr_session{m, 0, {}};
+  created(s);
+  return s;
+}
+void tinyasr_session_free(tinyasr_session* s) {
+  Call c(alive(s)->model->path, -1);
+  --alive(s->model)->files;
+  destroyed(s);
+  delete s;
+}
+const char* tinyasr_session_push(tinyasr_session* s, const float*, size_t n) {
+  Call c(alive(s)->model->path, HEAR);
+  s->json = s->heard ? "[]" : "[{\"type\":\"partial\",\"open\":[{\"text\":\"При\",\"start\":0,\"end\":1}],\"tail\":[]}]";
+  s->heard += n;
+  std::lock_guard<std::mutex> l(lock);
+  ++pushes;
+  return s->json.c_str();
+}
+const char* tinyasr_session_finish(tinyasr_session* s) {
+  Call c(alive(s)->model->path, FINISH);
+  s->json = "[{\"type\":\"commit\",\"words\":[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":" +
+            std::to_string(s->heard / 1600) + "}]}]";
+  return s->json.c_str();
+}

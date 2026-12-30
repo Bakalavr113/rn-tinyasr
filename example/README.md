@@ -1,7 +1,8 @@
 # TinyASR example
 
-One screen that transcribes a bundled Ukrainian recording on the device and shows how long
-it took. Expo development build, New Architecture. It does not run in Expo Go.
+One screen to try the library: listen to the microphone with partial and final words, recognize a file
+or the bundled Ukrainian recording with progress and cancel, load and release the model, copy the text
+and measure the speed. Expo development build, New Architecture. It does not run in Expo Go.
 
 ## Requirements
 
@@ -37,15 +38,25 @@ once and choose it under Signing & Capabilities.
 Android builds are arm64 only: phones, and emulators on Apple Silicon. iOS builds are arm64
 only too: iPhones, and simulators on Apple Silicon, not Intel Macs.
 
-## Measure
+## Test and measure
 
-Use a release build on a real phone. The first run after a start or **Release model** loads
-the model; later runs reuse it, so compare the two kinds separately. For memory while the
-app is open:
+Use a release build. **Benchmark** repeats the bundled recording and shows the times. Both can be started
+from a computer; a launch never opens the microphone, only the button does:
 
 ```sh
-adb shell dumpsys meminfo dev.tinyasr.example | grep -E 'TOTAL (PSS|RSS)'
+xcrun simctl launch booted dev.tinyasr.example -run selftest        # the API with the real engine
+xcrun simctl launch booted dev.tinyasr.example -run benchmark/500
+adb shell am start -d tinyasr://benchmark/500                       # Android, app not running yet
 ```
 
-On an iPhone, use the memory gauge in Xcode. Emulator and simulator times say nothing about
-phones.
+The results are saved in the app's `Documents` as `selftest.json` (names of the passed tests, or the
+error) and `benchmark.json`. They contain no recognized words. On a simulator:
+
+```sh
+cat "$(xcrun simctl get_app_container booted dev.tinyasr.example data)/Documents/benchmark.json"
+```
+
+On an iPhone the arguments go after the name of the app in
+`xcrun devicectl device process launch --device <id> dev.tinyasr.example -run benchmark/500`.
+For memory, use the gauge in Xcode or `adb shell dumpsys meminfo dev.tinyasr.example`.
+Emulator and simulator times say nothing about phones.

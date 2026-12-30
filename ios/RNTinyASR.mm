@@ -1,6 +1,10 @@
 #import "RNTinyASR.h"
+#import "Microphone.h"
+#include "AudioDecoder.hpp"
 #include "Engine.hpp"
 #include <atomic>
+
+static NSString *text(const std::string &s) { return [NSString stringWithUTF8String:s.c_str()] ?: @"E_READ"; }
 
 @implementation RNTinyASR {
   tiny::Engine _engine;
@@ -15,31 +19,123 @@ RCT_EXPORT_MODULE(TinyASR)
     _busy.store(false);
     _closed.store(false);
     _worker = dispatch_queue_create("dev.tinyasr.worker",
-      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
   }
   return self;
 }
-- (void)transcribe:(NSString *)model vad:(NSString *)vad language:(NSString *)language
-               pcm:(NSString *)pcm resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+
+// One piece of work at a time; a live session keeps others out between its calls too. The task may throw C++ exceptions.
+- (void)submit:(int)job resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+          task:(id (^)(tiny::Engine &))task {
   if (_closed.load()) { reject(@"E_ASR", @"E_CANCELLED", nil); return; }
   if (_busy.exchange(true)) { reject(@"E_BUSY", @"Busy", nil); return; }
+  const int live = _engine.live();
+  if (live && live != job) {
+    _busy.store(false);
+    reject(@"E_BUSY", @"Busy", nil);
+    return;
+  }
   dispatch_async(_worker, ^{
+    id value = nil;
+    NSString *failure = nil;
     try {
-      auto json = self->_engine.run(model.UTF8String, vad.UTF8String, language.UTF8String, pcm.UTF8String);
-      self->_busy.store(false);
-      resolve([NSString stringWithUTF8String:json.c_str()]);
-    } catch (const std::exception& e) {
-      self->_busy.store(false);
-      reject(@"E_ASR", [NSString stringWithUTF8String:e.what()], nil);
+      value = task(self->_engine);
+    } catch (const std::exception &e) {
+      failure = text(e.what());
+      self->_engine.discard();
     }
+    self->_busy.store(false);
+    if (failure) reject(@"E_ASR", failure, nil); else resolve(value);
   });
 }
+- (void)tell:(int)job type:(NSString *)type progress:(double)progress duration:(double)duration
+     batches:(const std::string &)batches {
+  if (_closed.load()) return;
+  @autoreleasepool {
+    [self emitOnEvent:@{@"id": @(job), @"type": type, @"progress": @(progress),
+                        @"duration": @(duration), @"batches": text(batches)}];
+  }
+}
+
+- (NSString *)modelState { return @(_engine.state()); }
+- (void)load:(double)job model:(NSString *)model vad:(NSString *)vad
+     resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
+    engine.load(job, model.UTF8String, vad.UTF8String);
+    return @YES;
+  }];
+}
 - (void)unload:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-  if (_closed.load()) { reject(@"E_ASR", @"E_CANCELLED", nil); return; }
-  if (_busy.exchange(true)) { reject(@"E_BUSY", @"Busy", nil); return; }
+  [self submit:0 resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
+    engine.release();
+    return @YES;
+  }];
+}
+- (void)transcribe:(NSString *)model vad:(NSString *)vad language:(NSString *)language path:(NSString *)path
+                id:(double)job decode:(BOOL)decode
+           resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
+    const auto progress = tiny::every1Percent([&](double p) {
+      [self tell:job type:@"progress" progress:p duration:engine.duration() batches:"[]"];
+    });
+    if (!decode)
+      return text(engine.run(model.UTF8String, vad.UTF8String, language.UTF8String, path.UTF8String, progress, job));
+    tiny::AudioDecoder audio(path.UTF8String);
+    engine.openFile(job, model.UTF8String, vad.UTF8String, language.UTF8String, audio.seconds(), progress);
+    audio.read([&](const int16_t *pcm, size_t frames, int channels) { engine.feed(pcm, frames, 16000, channels); });
+    return text(engine.closeFile());
+  }];
+}
+- (void)begin:(double)job model:(NSString *)model vad:(NSString *)vad language:(NSString *)language
+      resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
+    engine.begin(job, model.UTF8String, vad.UTF8String, language.UTF8String);
+    return @YES;
+  }];
+}
+- (void)push:(double)job pcm:(NSString *)pcm
+     resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
+    const auto samples = tiny::fromBase64(pcm.UTF8String);
+    return text(engine.push(job, samples.data(), samples.size()));
+  }];
+}
+- (void)finish:(double)job resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) { return text(engine.finish(job)); }];
+}
+- (void)listen:(double)job model:(NSString *)model vad:(NSString *)vad language:(NSString *)language
+       resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
+    auto &capture = engine.capture;
+    TinyASRMicrophone *microphone = [[TinyASRMicrophone alloc]
+      initWithSamples:[&capture](const int16_t *pcm, size_t n) { capture.push(pcm, n); }
+                ended:[&capture](const char *reason) { capture.close(reason); }];
+    // Made before the model loads, so that it sees the app leave the screen meanwhile.
+    try {
+      [TinyASRMicrophone authorize];
+      engine.begin(job, model.UTF8String, vad.UTF8String, language.UTF8String);
+      capture.begin();
+      [microphone start];
+      [self tell:job type:@"started" progress:0 duration:0 batches:"[]"];
+      const auto end = engine.listen(job, [&](const std::string &batches) {
+        [self tell:job type:@"words" progress:0 duration:0 batches:batches];
+      }, [&] { [microphone stop]; });
+      return text(end);
+    } catch (...) {
+      [microphone stop];
+      throw;
+    }
+  }];
+}
+- (void)stopListening:(double)job resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  if (_engine.live() == int(job)) _engine.capture.close("stopped");
+  resolve(@YES);
+}
+// Never busy. Settles when nothing of the work is left.
+- (void)cancel:(double)job resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  _engine.cancel(job);
   dispatch_async(_worker, ^{
-    self->_engine.release();
-    self->_busy.store(false);
+    if (self->_engine.live() == int(job)) self->_engine.discard();
     resolve(@YES);
   });
 }

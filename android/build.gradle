@@ -14,9 +14,13 @@ android {
     minSdk 24
     consumerProguardFiles "consumer-rules.pro"
     externalNativeBuild { cmake { cppFlags "-std=c++17 -fexceptions" } }
-    // React Native applies this property to the app module only.
-    def archs = rootProject.findProperty("reactNativeArchitectures")
-    if (archs) ndk { abiFilters(*archs.split(",")*.trim()) }
+    // Only what the engine was built for; elsewhere the app installs and the calls reject.
+    // React Native applies reactNativeArchitectures to the app module only.
+    def built = (file("../vendor/android").listFiles() ?: []).findAll { new File(it, "libtinyasr.a").exists() }*.name
+    def wanted = rootProject.findProperty("reactNativeArchitectures")?.split(",")*.trim() ?: built
+    def archs = built.intersect(wanted)
+    if (!archs) throw new GradleException("react-native-tinyasr has no engine for $wanted, only for $built")
+    ndk { abiFilters(*archs) }
   }
   externalNativeBuild { cmake { path "CMakeLists.txt" } }
 }
