@@ -24,7 +24,7 @@ await release();
 
 ## Device budget and verification
 
-A per-module serial worker owns one C++ engine. Reject concurrent calls with E_BUSY. Replace models by path, release before overwriting files. Limit input to 30 seconds and accumulated JSON to roughly 1 MiB. Two fixed conversion buffers use 24,000 bytes combined. Model, session and JSON allocations are additional. JS receives one JSON payload including intermediate events and returns committed words. Profile JSON parsing before adding longer recordings. No microphone capture, cancellation, automatic model management or background lifecycle policy yet.
+A per-module serial worker owns one C++ engine. Reject concurrent calls with E_BUSY. Replace models by path, release before overwriting files. Recordings are read in one-second chunks, so length is limited only by the accumulated JSON, roughly 1 MiB or a few hours of speech. The C++ engine reports progress and can cancel after the piece being decoded; neither is exposed to JavaScript yet. Reloading the app stops running work and frees the model. JS receives one JSON payload and returns the words. Profile JSON parsing before adding longer recordings. No microphone capture, automatic model management or background lifecycle policy yet.
 
 Run `sh tests/check.sh`. Set JAVA_HOME to a full JDK with include/jni.h to syntax-check JNI too; Android Studio's bundled runtime has no such header. The fake C API tests buffering and lifetime only. Codegen was checked with 0.83.1. Full native builds and actual recognition are pending.
 
