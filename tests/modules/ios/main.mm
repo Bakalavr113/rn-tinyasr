@@ -6,7 +6,17 @@
 #include <string>
 #include <vector>
 
-extern "C" int fake_models();
+// In fake.cpp. hold() stops the next engine call of that kind, held() waits for it, go() ends it.
+extern "C" {
+void fake_hold(int point);
+bool fake_held();
+void fake_go();
+int fake_models();
+int fake_loads();
+int fake_pushes();
+}
+enum { LOAD = 1, PUSH, NEXT, FINISH, FREE };
+static const char *kNoLanguage = "E_ASR | E_SESSION no such language, only: uk, no-Bokmål 🙂";
 static const char *kWords =
   "[[{\"type\":\"commit\",\"words\":[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":1}]}]]";
 
@@ -46,40 +56,108 @@ static void expect(const std::string &expected, const Pending &r) {
   std::fprintf(stderr, "expected %s, got %s, settled %d times\n", expected.c_str(), got.c_str(), r->settled.load());
   std::exit(1);
 }
+static void check(bool ok, const char *why) {
+  if (!ok) { std::fprintf(stderr, "%s\n", why); std::exit(1); }
+}
+static void waitUntilHeld() { check(fake_held(), "the engine was not called"); }
+
+// The old module is stopped inside an engine call while a new one already recognizes.
+static void reloadsWhileTheEngineRuns() {
+  for (int point : {LOAD, PUSH, NEXT, FINISH}) @autoreleasepool {
+    RNTinyASR *old = [RNTinyASR new], *next = [RNTinyASR new];
+    fake_hold(point);
+    auto cut = run(old, point == FINISH ? @"short.pcm" : @"long.pcm", @"old");
+    waitUntilHeld();
+    const int before = fake_pushes();
+    [old invalidate];
+    old = nil;  // React Native drops the module too
+    expect(kWords, run(next, @"short.pcm", @"new"));
+    check(cut->settled == 0, "settled during an engine call");
+    fake_go();
+    expect("E_ASR | E_CANCELLED", cut);
+    // One push belongs to the new module; the old one may complete the push it was held in.
+    check(fake_pushes() <= before + 2, "the work went on after invalidate");
+    expect(kWords, run(next, @"short.pcm", @"new"));
+    [next invalidate];
+    expectNoModel();
+  }
+}
+static void reloadsWhileAModelIsFreed() {
+  RNTinyASR *old = [RNTinyASR new], *next = [RNTinyASR new];
+  expect(kWords, run(old, @"short.pcm", @"old"));
+  fake_hold(FREE);
+  auto freeing = unload(old);
+  waitUntilHeld();
+  [old invalidate];  // must not wait for the worker
+  old = nil;
+  expect(kWords, run(next, @"short.pcm", @"new"));
+  check(freeing->settled == 0, "settled before the model was freed");
+  fake_go();
+  expect("true", freeing);
+  [next invalidate];
+  expectNoModel();
+}
+static void reloadsBeforeTheWorkStarts() {
+  for (bool transcribe : {true, false}) {
+    RNTinyASR *m = [RNTinyASR new];
+    dispatch_queue_t worker = [m valueForKey:@"worker"];
+    dispatch_suspend(worker);
+    const int before = fake_loads();
+    auto r = transcribe ? run(m, @"short.pcm") : unload(m);
+    [m invalidate];
+    dispatch_resume(worker);
+    expect(transcribe ? "E_ASR | E_CANCELLED" : "true", r);
+    check(fake_loads() == before, "a model was loaded for nobody");
+  }
+}
 
 int main() {
   @autoreleasepool {
     RNTinyASR *m = [RNTinyASR new];
     expect(kWords, run(m, @"short.pcm"));
-    expect("E_ASR | E_SESSION no such language", run(m, @"short.pcm", @"model", @"de"));
+    expect(kNoLanguage, run(m, @"short.pcm", @"model", @"de"));
+    expect(kWords, run(m, @"short.pcm", @"model", @"no-Bokmål"));
     expect("E_ASR | E_PCM", run(m, @"missing.pcm"));
+    for (NSString *pipe in @[@"pipe", @"pipe link"]) {
+      expect("E_ASR | E_PCM", run(m, pipe));
+      expect(kWords, run(m, @"short.pcm"));
+      expect("E_ASR | E_MODEL model file: not a regular file", run(m, @"short.pcm", pipe));
+      expect(kWords, run(m, @"short.pcm"));
+    }
+    expect(kWords, run(m, @"запис 🙂.pcm"));
     expect("E_ASR | E_MODEL bad model", run(m, @"short.pcm", @"bad"));
     expect("true", unload(m));
     expectNoModel();
 
     // Calls made while a model is being freed answer at once.
-    expect(kWords, run(m, @"short.pcm", @"slow"));
+    expect(kWords, run(m, @"short.pcm"));
+    fake_hold(FREE);
     auto freeing = unload(m);
-    usleep(200000);
-    const auto start = dispatch_time(DISPATCH_TIME_NOW, 0);
+    waitUntilHeld();
     expect("E_BUSY | Busy", run(m, @"short.pcm"));
-    if (dispatch_time(DISPATCH_TIME_NOW, 0) - start > 500 * NSEC_PER_MSEC) {
-      std::fputs("the caller waited for the worker\n", stderr);
-      return 1;
-    }
+    expect("E_BUSY | Busy", unload(m));
+    fake_go();
     expect("true", freeing);
     expect(kWords, run(m, @"short.pcm"));
 
+    const int before = fake_pushes();
+    fake_hold(PUSH);
     auto work = run(m, @"long.pcm");
+    waitUntilHeld();
     expect("E_BUSY | Busy", run(m, @"short.pcm"));
     expect("E_BUSY | Busy", unload(m));
-    usleep(100000);
     [m invalidate];
     expect("E_ASR | E_CANCELLED", run(m, @"short.pcm"));
     expect("E_ASR | E_CANCELLED", unload(m));
+    fake_go();
     expect("E_ASR | E_CANCELLED", work);
+    check(fake_pushes() == before + 1, "the work went on after invalidate");
     [m invalidate];
     expectNoModel();
+
+    reloadsWhileTheEngineRuns();
+    reloadsWhileAModelIsFreed();
+    reloadsBeforeTheWorkStarts();
 
     for (int i = 0; i < 100; ++i) @autoreleasepool {
       RNTinyASR *quick = [RNTinyASR new];
@@ -90,7 +168,7 @@ int main() {
       a->get(); b->get();
       if (a->settled != 1 || b->settled != 1) { std::fprintf(stderr, "reload %d\n", i); return 1; }
     }
-    usleep(50000);
+    expectNoModel();
     for (const auto &r : results) if (r->settled != 1) { std::fputs("a promise settled twice\n", stderr); return 1; }
     std::puts("ios module: all cases ran");
   }
