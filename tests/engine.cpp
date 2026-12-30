@@ -2,6 +2,7 @@
 #include "Engine.hpp"
 #include <cassert>
 #include <cstdio>
+#include <filesystem>
 #include <vector>
 
 struct tinyasr_models {};
@@ -141,6 +142,16 @@ static void refusesAllWorkOnceStopped() {
   fails("E_CANCELLED", [&] { run(e); });
   assert(fake.loads == 1);  // no model is loaded for work nobody waits for
 }
+static void rejectsARecordingThatShrinksWhileRead() {
+  fake = {};
+  tiny::Engine e;
+  fails("E_READ", [&] {
+    run(e, 10 * 32000, "a", "vad", [](double) { std::filesystem::resize_file("test.pcm", 32000); return true; });
+  });
+  assert(fake.finishes == 0);
+  run(e);
+  assert(fake.loads == 1);
+}
 static void reportsFailuresAndRecovers() {
   fake = {};
   tiny::Engine e;
@@ -167,6 +178,7 @@ int main() {
   reportsProgress();
   stopsWhenAskedAndKeepsTheModel();
   refusesAllWorkOnceStopped();
+  rejectsARecordingThatShrinksWhileRead();
   reportsFailuresAndRecovers();
   std::remove("test.pcm");
   std::puts("engine: all cases ran");
