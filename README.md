@@ -11,6 +11,8 @@ Build [TinyASR](https://github.com/dkaraush/tinyasr) API 10 with the c-api featu
 - iOS needs vendor/TinyASR.xcframework. Build with `cargo build --release --features c-api --target aarch64-apple-ios` and repeat for aarch64-apple-ios-sim. Use `xcodebuild -create-xcframework -library target/aarch64-apple-ios/release/libtinyasr.a -library target/aarch64-apple-ios-sim/release/libtinyasr.a -output TinyASR.xcframework`.
 - Install locally in a New Architecture app, run pod install and rebuild. Expo requires a custom native build. Verify autolinking and ABI support before release.
 
+A runnable app with a script for all of these steps is in [example/](example/README.md).
+
 ## Usage
 
 Supply trusted absolute file paths for an uncompressed .tzf supporting uk, Silero VAD ONNX and headerless signed PCM16LE, mono 16 kHz. Convert with `ffmpeg -i voice.m4a -ac 1 -ar 16000 -f s16le voice.pcm`. Format cannot be inferred from raw bytes.
@@ -31,6 +33,6 @@ Run `sh tests/check.sh`. Set JAVA_HOME to a full JDK with include/jni.h to synta
 - `sh tests/modules.sh` runs the real Android and iOS modules on your computer with stand-ins for React Native and a fake engine: the same answers and errors on both, one answer per promise, cleanup on reload. The iOS part needs macOS, so CI runs only the Android part.
 - `node --experimental-strip-types --test tests/index.test.mjs` tests the JavaScript layer. It needs Node 22.13 or newer and does not run in CI.
 
-An arm64 Android build passed in a minimal Gradle app with React Native 0.88.1 and NDK 27.1. The library uses the app's `ndkVersion`. An Xcode build, a full React Native app and recognition on a phone have not been checked.
+The example app (Expo 58, React Native 0.88.2) recognizes a short Ukrainian recording in release builds on an Android emulator and an iPhone simulator. No physical phone has been tried yet, so speed and memory there are unknown.
 
 Before enabling live capture, measure release builds on a 2–3 GB Android phone and the oldest supported iPhone. Use identical Ukrainian clips of 3, 10 and 30 seconds, including silence and noise. Log cold load, warm p50/p95 decode time divided by audio duration, peak RSS, dropped frames and word error rate across 30 runs. Establish a baseline first, then set thresholds from measured variation. Compare one vs two threads and beam 1 vs 4 before changing defaults. For live audio, use a bounded native ring buffer, report overruns and coalesce partial results.
