@@ -14,6 +14,9 @@
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -89,6 +92,17 @@ inline std::vector<int16_t> fromBase64(const string& text) {
   return pcm;
 }
 
+// The engine gives the same words for any number of threads. It should have one for each core of the fastest kind;
+// more than 4 bring little. On an iPhone 14 Pro 2 threads take 0.7 of the time of one. Android stays at one until
+// it is measured on a phone: there the threads must also be kept on the fast cores.
+inline uint32_t engineThreads() {
+  int32_t fast = 1;
+#ifdef __APPLE__
+  size_t size = sizeof fast;
+  if (::sysctlbyname("hw.perflevel0.physicalcpu", &fast, &size, nullptr, 0)) fast = 1;
+#endif
+  return uint32_t(std::clamp(fast, 1, 4));
+}
 // The last ids that were cancelled. More than one: a late cancel of ended work must not undo that of running work.
 class CancelledIds {
   mutable std::mutex lock;
@@ -176,7 +190,7 @@ class Engine {
       if (!model) throw runtime_error(string("E_MODEL ") + err);
       modelPath = path;
       vadPath = vad;
-      tinyasr_set_threads(model.get(), 1);
+      tinyasr_set_threads(model.get(), engineThreads());
     }
     check(id);  // cancelled while the model was loading: it stays for the next call
   }

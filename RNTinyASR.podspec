@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
   s.homepage = package['homepage']
   s.author = package['author']
   s.license = package['license']
-  s.source = { :git => 'https://github.com/Bakalavr113/react-native-tinyasr.git', :tag => "v#{s.version}" }
+  s.source = { :git => 'https://github.com/Bakalavr113/rn-tinyasr.git', :tag => "v#{s.version}" }
   s.platform = :ios, '15.6'
   s.frameworks = 'AudioToolbox', 'AVFoundation', 'UIKit'
   s.source_files = 'ios/*.{h,hpp,mm}', 'cpp/*.hpp', 'vendor/include/*.h'

@@ -10,7 +10,7 @@ Speech recognition on the device for React Native. No server, no API key, no net
 
 Not to be confused with `react-native-tinyasr` on npm, a separate project by another author on the same engine.
 
-The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). The default model knows English, Russian and Ukrainian and takes 39 MB.
+The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). The default model knows English, Russian and Ukrainian and takes 39 MB; [37 others](#models) cover about 70 more languages.
 
 > **Status: 0.1.0, first release.** Files and pushed audio are tested on an iPhone 14 Pro, an iOS simulator and an Android emulator. Live speech, and leaving the app during a recording, were tried by hand on the iPhone. Not tried yet: a physical Android phone, and calls or headphones during a recording. See [Platforms](#platforms).
 
@@ -132,11 +132,21 @@ Use a [development build](https://docs.expo.dev/develop/development-builds/intro
 }
 ```
 
-[example/](https://github.com/Bakalavr113/react-native-tinyasr/tree/main/example) is a complete Expo app.
+[example/](https://github.com/Bakalavr113/rn-tinyasr/tree/main/example) is a complete Expo app.
 
 ## Models
 
-`npx tinyasr-models [folder]` downloads `en-ru-uk.tzf` and `silero_vad.onnx` from the engine's pinned revision and checks them. It keeps complete files and restores damaged ones from its cache, `.tinyasr-cache` in the same folder. Add the folder to `.gitignore`, and run the command in CI before you build.
+`npx tinyasr-models [folder] [model or language ...]` downloads models and `silero_vad.onnx` from the engine's pinned revision and checks them:
+
+```sh
+npx tinyasr-models assets/models             # en-ru-uk
+npx tinyasr-models assets/models fr-de ja    # these two instead
+npx tinyasr-models --list                    # all 38; a name is the languages the model knows
+```
+
+A model is about 40 MB in the app. The engine's authors publish [error rates for every language](https://dkaraush.github.io/tinyasr/benchmark.html). We have measured only Ukrainian. If a `language` has several variants, as `uz` does, the exact code such as `uz-Cyrl` picks one; a wrong code fails with an `E_SESSION` that lists the right ones.
+
+The command keeps complete files and restores damaged ones from its cache, `.tinyasr-cache` in the same folder. Add the folder to `.gitignore`, and run the command in CI before you build.
 
 To put the files into the app, let Metro treat them as assets:
 
@@ -176,22 +186,22 @@ Not supported: Intel simulators, 32-bit and x86 Android, the old architecture, t
 
 ## Performance
 
-Measured with one 4.8 s Ukrainian recording, one thread, beam 1.
+Measured with one 4.8 s Ukrainian recording, beam 1. iOS uses the fast cores of the phone, 2 on an iPhone 14 Pro; Android uses one thread.
 
 | | Setup | Median time | Speed |
 |---|---|---|---|
-| Engine alone | iPhone 14 Pro, 2,415 runs in 300 s | 124 ms | 38 times faster than the speech |
-| Call from JavaScript, `pcm` file | iPhone 14 Pro, 500 runs | 119 ms | 40 times |
+| Engine alone, one thread | iPhone 14 Pro, 2,415 runs in 300 s | 124 ms | 38 times faster than the speech |
+| Call from JavaScript, `pcm` file | iPhone 14 Pro, 500 runs | 81 ms | 59 times |
 | The same | Android 15 emulator on the same Mac, 500 runs | 129 ms | 37 times |
-| The same | iOS simulator on an Apple silicon Mac, 500 runs | 104 ms | 46 times |
+| The same | iOS simulator on an Apple silicon Mac, 500 runs | 45 ms | 106 times |
 
-The first row was measured in another app without React Native, so do not compare it with the second to the millisecond. No row includes the microphone or the decoding of compressed audio, and the emulator and simulator say nothing about phones. In the second row the longest pause of the JavaScript thread was 21 ms. In the first, the app took at most 109 MiB of memory (RSS); the phone was charging and in a second run became warm (thermal state "fair") after 258 s. Battery use has not been measured.
+The first row was measured in another app without React Native and with one thread, so do not compare it with the second. No row includes the microphone or the decoding of compressed audio, and the emulator and simulator say nothing about phones. In the second row the longest pause of the JavaScript thread was 18 ms. In the first, the app took at most 109 MiB of memory (RSS); the phone was charging and in a second run became warm (thermal state "fair") after 258 s. Battery use has not been measured.
 
 Word error rate on 80 Ukrainian recordings of [FLEURS](https://huggingface.co/datasets/google/fleurs), on a Mac: TinyASR 7.8 %, Whisper small (Q5) 19.4 %, base 38.1 %, tiny 55.0 %. A small sample: expect other numbers with your speakers and microphones.
 
 ### Measure it yourself
 
-Build the [example app](https://github.com/Bakalavr113/react-native-tinyasr/tree/main/example) in release mode and press **Benchmark**, or start it from a computer:
+Build the [example app](https://github.com/Bakalavr113/rn-tinyasr/tree/main/example) in release mode and press **Benchmark**, or start it from a computer:
 
 ```sh
 xcrun simctl launch booted dev.tinyasr.example -run benchmark/500
@@ -224,7 +234,7 @@ vendor/         TinyASR, compiled from the commit in ENGINE_VERSION
 - A reload of the app cancels the work, closes the microphone and frees the model.
 - Nothing logs audio, words or paths.
 
-To build the engine yourself, see [example/README.md](https://github.com/Bakalavr113/react-native-tinyasr/blob/main/example/README.md).
+To build the engine yourself, see [example/README.md](https://github.com/Bakalavr113/rn-tinyasr/blob/main/example/README.md).
 
 ## License
 

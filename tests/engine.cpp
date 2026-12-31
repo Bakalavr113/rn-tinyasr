@@ -113,7 +113,13 @@ static void feedsScaledSamplesInChunks() {
   write(std::string("\x00\x40\x00\x80\x00\x00", 6));  // 16384, -32768, 0
   assert(e.run("a", "vad", "uk", "test.pcm") == "[" + kPiece + "," + kPiece + "]");
   assert((fake.heard == std::vector<float>{0.5f, -1.f, 0.f}));
-  assert(fake.lang == "uk" && fake.threads == 1);
+  assert(fake.lang == "uk");
+#ifdef __APPLE__
+  assert(fake.threads >= 1);  // the fast cores of this computer
+  assert(fake.threads <= 4);
+#else
+  assert(fake.threads == 1);
+#endif
 }
 static void readsRecordingsOfAnyLength() {
   fake = {};
