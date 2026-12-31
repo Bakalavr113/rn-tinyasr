@@ -35,7 +35,30 @@ test('joins the words of every piece, in order', async () => {
   native.reply = JSON.stringify([[{type: 'commit', words: [word('Привіт')]}], [{type: 'commit', words: []}],
     [{type: 'commit', words: [word('світе'), word('.')]}]]);
   assert.deepEqual(await transcribe(good), [word('Привіт'), word('світе'), word('.')]);
-  assert.deepEqual(native.calls.map(c => [...c.slice(0, 4), c[5]]), [['/m.tzf', '/v.onnx', 'uk', '/a.pcm', false]]);
+  assert.deepEqual(native.calls.map(c => [...c.slice(0, 5), c[6]]), [['/m.tzf', '/v.onnx', 'uk', '', '/a.pcm', false]]);
+});
+test('takes file URIs, and content URIs for audio', async () => {
+  native.calls.length = 0;
+  native.reply = '[]';
+  await transcribe({...good, model: 'file:///my%20m.tzf', vad: 'file://localhost/v.onnx', pcm: 'file:/%D0%B0.pcm'});
+  await transcribe({...good, pcm: undefined, audio: 'content://media/audio/a%20b'});
+  await transcribe({...good, pcm: '/100%.pcm'});
+  assert.deepEqual(native.calls.map(c => [c[0], c[1], c[4]]), [['/my m.tzf', '/v.onnx', '/а.pcm'],
+    ['/m.tzf', '/v.onnx', 'content://media/audio/a%20b'], ['/m.tzf', '/v.onnx', '/100%.pcm']]);
+});
+test('keeps terms apart and refuses what is not a list of them', async () => {
+  native.calls.length = 0;
+  native.reply = '[]';
+  await transcribe({...good, terms: ['Ковальчук', ' ', 'Pavel\nDurov ']});
+  await transcribe({...good, terms: []});
+  assert.deepEqual(native.calls.map(c => c[3]), ['Ковальчук . Pavel Durov', '']);
+  native.calls.length = 0;
+  for (const terms of ['Ковальчук', [1], ['a\0b'], ['a'.repeat(10001)]]) {
+    await rejects(transcribe({...good, terms}), 'E_ARGUMENT');
+    await rejects(createSession({...live, terms}), 'E_ARGUMENT');
+    await rejects(startListening({...live, terms}), 'E_ARGUMENT');
+  }
+  assert.deepEqual(native.calls, []);
 });
 test('returns no words for silence', async () => {
   native.reply = '[]';
@@ -44,7 +67,7 @@ test('returns no words for silence', async () => {
 test('rejects bad input before the native call', async () => {
   native.calls.length = 0;
   for (const key of ['model', 'vad', 'pcm'])
-    for (const path of ['', 'a.pcm', 'file:///a', '/a\0b'])
+    for (const path of ['', 'a.pcm', 'file://', 'file://a/b', 'file:///a%', 'file:///a%00b', 'https://a/b', 'content://a/b', '/a\0b'])
       await assert.rejects(transcribe({...good, [key]: path}), /absolute local path/);
   for (const language of ['', 'en,uk', 'UK', 'u', 'uk\0', 'no-Bokmål,uk', 'no-', 'å', 'no-Bokma\u030al', 'no-a×b'])
     await assert.rejects(transcribe({...good, language}), /one language/);
@@ -100,7 +123,7 @@ test('gives every failure a reason', async () => {
 test('decodes other formats and reports the progress of its own work only', async () => {
   const seen = [];
   native.transcribe = async (...args) => {
-    const [, , , path, id, decode] = args;
+    const [, , , , path, id, decode] = args;
     assert.deepEqual([path, decode], ['/a.m4a', true]);
     emit({id, type: 'progress', progress: 0});
     emit({id: id - 1, type: 'progress', progress: 0.3});
@@ -115,7 +138,7 @@ test('an abort cancels the named work and always rejects', async () => {
   const controller = new AbortController();
   let id;
   native.calls.length = 0;
-  native.transcribe = async (...args) => { id = args[4]; controller.abort(); return '[]'; };  // native was faster
+  native.transcribe = async (...args) => { id = args[5]; controller.abort(); return '[]'; };  // native was faster
   await rejects(transcribe({...good, signal: controller.signal, onProgress: () => {}}), 'E_CANCELLED');
   assert.deepEqual(native.calls, [['cancel', id]]);
   assert.equal(listeners.size, 0);

@@ -36,6 +36,7 @@ void tinyasr_set_threads(tinyasr_models*, uint32_t) {}
 tinyasr_file* tinyasr_file_new(const tinyasr_models*, const char*, uint32_t, char*, size_t) {
   return reinterpret_cast<tinyasr_file*>(1);
 }
+void tinyasr_file_set_context(tinyasr_file*, const char*, const char*, const char*, float) {}
 void tinyasr_file_free(tinyasr_file*) {}
 void tinyasr_file_push(tinyasr_file*, const float*, size_t) {}
 void tinyasr_file_finish(tinyasr_file*) {}
@@ -97,11 +98,11 @@ extern "C" {
 jlong Java_dev_tinyasr_TinyASRModule_createEngine(JNIEnv*, jclass);
 void Java_dev_tinyasr_TinyASRModule_stopEngine(JNIEnv*, jclass, jlong);
 void Java_dev_tinyasr_TinyASRModule_destroyEngine(JNIEnv*, jclass, jlong);
-void Java_dev_tinyasr_TinyASRModule_begin(JNIEnv*, jclass, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jboolean);
+void Java_dev_tinyasr_TinyASRModule_begin(JNIEnv*, jclass, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jbyteArray, jboolean);
 jbyteArray Java_dev_tinyasr_TinyASRModule_push(JNIEnv*, jclass, jlong, jint, jbyteArray);
 void Java_dev_tinyasr_TinyASRModule_endCapture(JNIEnv*, jclass, jlong, jint, jboolean, jboolean);
 jbyteArray Java_dev_tinyasr_TinyASRModule_listen(JNIEnv*, jobject, jlong, jint);
-jbyteArray Java_dev_tinyasr_TinyASRModule_decode(JNIEnv*, jobject, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jbyteArray);
+jbyteArray Java_dev_tinyasr_TinyASRModule_decode(JNIEnv*, jobject, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jbyteArray, jbyteArray);
 }
 
 static JNIEnv env;
@@ -119,7 +120,7 @@ static bool decode(int allocations) {
   jbyteArray out = nullptr;
   try {
     out = Java_dev_tinyasr_TinyASRModule_decode(&env, module, engine, 1, java("/a model with quite a long path"),
-      java("/a vad with quite a long path"), java("uk"), java("short.pcm"));
+      java("/a vad with quite a long path"), java("uk"), java("a term that is long enough to need memory"), java("short.pcm"));
   } catch (...) { escaped = true; }
   allowed = -1;
   check(!escaped, "a C++ exception left decode()");
@@ -138,7 +139,7 @@ static bool live(int allocations) {
   jbyteArray out = nullptr;
   try {
     Java_dev_tinyasr_TinyASRModule_begin(&env, nullptr, engine, 1, java("/a model with quite a long path"),
-      java("/a vad with quite a long path"), java("uk"), true);
+      java("/a vad with quite a long path"), java("uk"), java("a term that is long enough to need memory"), true);
     if (!pending) Java_dev_tinyasr_TinyASRModule_push(&env, nullptr, engine, 1, java("AAA="));
     if (!pending) {
       Java_dev_tinyasr_TinyASRModule_endCapture(&env, nullptr, engine, 1, true, false);

@@ -13,7 +13,7 @@ const commit = pin.match(/^commit\s+([a-f0-9]{40})$/m)[1];
 if (!pin.includes(sha256('vendor/include/tinyasr.h'))) throw Error('Header differs from the pinned TinyASR');
 
 const libraries = {
-  'vendor/android/': ['arm64-v8a/libtinyasr.a'],
+  'vendor/android/': ['arm64-v8a/libtinyasr.a', 'x86_64/libtinyasr.a'],
   'vendor/TinyASR.xcframework/': ['Info.plist', 'ios-arm64/libtinyasr.a', 'ios-arm64-simulator/libtinyasr.a'],
 };
 const required = ['vendor/ENGINE_VERSION', 'vendor/include/tinyasr.h', 'package.json', 'README.md', 'LICENSE',

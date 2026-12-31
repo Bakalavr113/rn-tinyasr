@@ -33,7 +33,8 @@ struct Fake {
   int loads = 0, frees = 0, files = 0, pushes = 0, finishes = 0, ready = 0;
   int perPush = 1, perFinish = 1;  // pieces completed by a push and by the finish
   uint32_t threads = 0;
-  std::string lang, borrowed;
+  std::string lang, borrowed, terms;
+  uint32_t beam = 0;
   std::vector<float> heard;
 } fake;
 
@@ -53,11 +54,18 @@ void tinyasr_free(tinyasr_models* m) {
 }
 void tinyasr_set_threads(tinyasr_models* m, uint32_t n) { assert(m && fake.files == 0); fake.threads = n; }
 tinyasr_file* tinyasr_file_new(const tinyasr_models* m, const char* lang, uint32_t beam, char* err, size_t n) {
-  assert(m && beam == 1);
+  assert(m);
+  fake.beam = beam;
+  fake.terms.clear();
   if (fake.failFile) { std::snprintf(err, n, "bad language"); return nullptr; }
   fake.lang = lang;
   ++fake.files;
   return new tinyasr_file;
+}
+void tinyasr_file_set_context(tinyasr_file* f, const char* title, const char* about, const char* caption, float score) {
+  assert(f && !about && !caption && score == 0);
+  assert(fake.heard.empty());
+  fake.terms = title;
 }
 void tinyasr_file_free(tinyasr_file* f) { --fake.files; delete f; }
 void tinyasr_file_push(tinyasr_file* f, const float* p, size_t n) {
@@ -120,6 +128,34 @@ static void feedsScaledSamplesInChunks() {
 #else
   assert(fake.threads == 1);
 #endif
+}
+// The engine ignores terms with beam 1.
+static void listensForTermsWithAWiderBeam() {
+  fake = {};
+  tiny::Engine e;
+  run(e);
+  assert(fake.beam == 1 && fake.terms.empty());
+  fake.heard.clear();
+  fake.finishes = 0;
+  e.run("a", "vad", "uk", "test.pcm", {}, 0, "Ґонта . Durov");
+  assert(fake.beam == 4 && fake.terms == "Ґонта . Durov");
+  for (const auto& terms : {std::string("a\0b", 3), std::string(65537, 'a')}) {
+    fails("E_SESSION bad terms", [&] { e.run("a", "vad", "uk", "test.pcm", {}, 0, terms); });
+    fails("E_SESSION bad terms", [&] { e.begin(1, "a", "vad", "uk", terms); });
+  }
+  e.begin(2, "a", "vad", "uk");
+  assert(fakeSession.beam == 1 && fakeSession.terms.empty());
+  e.discard();
+  e.begin(3, "a", "vad", "uk", "Durov");
+  assert(fakeSession.beam == 4 && fakeSession.terms == "Durov");
+  fakeSession.push = [](size_t) { return "[]"; };
+  const std::vector<int16_t> second(16000);
+  const int before = fakeSession.created;
+  for (int i = 0; i < 31; ++i) e.push(3, second.data(), second.size());
+  assert(fakeSession.created == before + 1);  // replaced after silence: the next one knows the terms too
+  assert(fakeSession.beam == 4 && fakeSession.terms == "Durov");
+  e.discard();
+  fakeSession.push = nullptr;
 }
 static void readsRecordingsOfAnyLength() {
   fake = {};
@@ -595,6 +631,7 @@ int main() {
   returnsTheOutputWithoutACopy();
   rejectsBadPcm();
   feedsScaledSamplesInChunks();
+  listensForTermsWithAWiderBeam();
   readsRecordingsOfAnyLength();
   reloadsOnlyWhenAPathChanges();
   reportsProgress();

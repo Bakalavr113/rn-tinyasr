@@ -1,16 +1,20 @@
 package dev.tinyasr;
 
+import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.net.Uri;
 import android.system.Os;
 import android.system.OsConstants;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
-// A local file that Android can decode (WAV with 16-bit samples, M4A, MP3) as interleaved PCM16.
+// A local file that Android can decode (WAV with 16-bit samples, M4A, MP3) as interleaved PCM16. Its path, or a
+// content:// URI that the app may read.
 // Recognition worker only. Nothing is written to disk.
 final class AudioDecoder {
   interface Sink {
@@ -24,11 +28,11 @@ final class AudioDecoder {
   }
   private static final long STALLED = 10_000_000_000L; // ns without any output
 
-  static void decode(String path, Sink sink) throws IOException {
+  static void decode(Context context, String path, Sink sink) throws IOException {
     MediaExtractor extractor = new MediaExtractor();
     MediaCodec codec = null;
     try {
-      MediaFormat format = open(extractor, path);
+      MediaFormat format = open(extractor, context, path);
       try {
         codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
         codec.configure(format, null, null, 0);
@@ -45,14 +49,23 @@ final class AudioDecoder {
   }
 
   // Selects the first audio track.
-  private static MediaFormat open(MediaExtractor extractor, String path) throws IOException {
+  private static MediaFormat open(MediaExtractor extractor, Context context, String path) throws IOException {
     FileDescriptor fd = null;
+    AssetFileDescriptor shared = null;
     try {
-      // Without waiting for the writer of a pipe, and checked on the open file.
-      fd = Os.open(path, OsConstants.O_RDONLY | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC, 0);
-      android.system.StructStat stat = Os.fstat(fd);
+      long from = 0, size = AssetFileDescriptor.UNKNOWN_LENGTH;
+      if (path.startsWith("content://")) {
+        shared = context.getContentResolver().openAssetFileDescriptor(Uri.parse(path), "r");
+        from = shared.getStartOffset();
+        size = shared.getDeclaredLength(); // a part of a larger file, or unknown
+      } else {
+        // Without waiting for the writer of a pipe, and checked on the open file.
+        fd = Os.open(path, OsConstants.O_RDONLY | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC, 0);
+      }
+      FileDescriptor file = shared != null ? shared.getFileDescriptor() : fd;
+      android.system.StructStat stat = Os.fstat(file);
       if (!OsConstants.S_ISREG(stat.st_mode)) throw new IOException();
-      extractor.setDataSource(fd, 0, stat.st_size);
+      extractor.setDataSource(file, from, size < 0 ? stat.st_size - from : size);
       for (int i = 0; i < extractor.getTrackCount(); ++i) {
         MediaFormat format = extractor.getTrackFormat(i);
         String mime = format.getString(MediaFormat.KEY_MIME);
@@ -63,6 +76,7 @@ final class AudioDecoder {
     } catch (Exception e) {
       // The reason may name the path.
     } finally {
+      if (shared != null) try { shared.close(); } catch (IOException ignored) {}
       if (fd != null) try { Os.close(fd); } catch (android.system.ErrnoException ignored) {}
     }
     throw new IOException("E_PCM");

@@ -26,7 +26,7 @@ esac
 S
 stub cargo <<'S'
 [ "$FAIL" != cargo ] || exit 1
-for t in aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do
+for t in aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do
   mkdir -p "target/$t/release"; echo library > "target/$t/release/libtinyasr.a"
 done
 S
@@ -107,7 +107,8 @@ complete() {
   holds "$models/silero_vad.onnx" 'the model silero_vad.onnx'
   holds "$models/sample.pcm" "${1:-abcdef}"
   holds "$framework/Info.plist" framework
-  holds "$repo/vendor/android/arm64-v8a/libtinyasr.a" 'slim library'
+  for abi in arm64-v8a x86_64; do holds "$repo/vendor/android/$abi/libtinyasr.a" 'slim library'; done
+  [ "$(grep -c libtinyasr.a "$repo/vendor/android/BUILT_FROM")" -eq 2 ]
   [ "$(ls -A "$models" | wc -l)" -eq 3 ] || { ls -A "$models"; echo "files left behind"; return 1; }
   [ "$(ls -A "$repo/vendor" | wc -l)" -eq 4 ] || { ls -A "$repo/vendor"; echo "files left behind"; return 1; }
 }

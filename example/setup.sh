@@ -63,12 +63,15 @@ sysroot=$(rustc --print sysroot)
 # What scripts/package.mjs compares: the commit and the hashes of the libraries built from it.
 note() { (cd "$1" && hashes=$(shasum -a 256 $2) && printf 'commit %s\n%s\n' "$commit" "$hashes" > BUILT_FROM); }
 if [ "$platform" != ios ]; then
-  rustup target add aarch64-linux-android
-  build ndk -t arm64-v8a -P 24 build
-  mkdir -p "$vendor/android/arm64-v8a"
-  slim "$engine/target/aarch64-linux-android/release/libtinyasr.a" "$new_vendor/libtinyasr.a"
-  mv "$new_vendor/libtinyasr.a" "$vendor/android/arm64-v8a/"
-  note "$vendor/android" arm64-v8a/libtinyasr.a
+  rustup target add aarch64-linux-android x86_64-linux-android
+  build ndk -t arm64-v8a -t x86_64 -P 24 build
+  slim "$engine/target/aarch64-linux-android/release/libtinyasr.a" "$new_vendor/arm64-v8a.a"
+  slim "$engine/target/x86_64-linux-android/release/libtinyasr.a" "$new_vendor/x86_64.a"
+  for abi in arm64-v8a x86_64; do
+    mkdir -p "$vendor/android/$abi"
+    mv "$new_vendor/$abi.a" "$vendor/android/$abi/libtinyasr.a"
+  done
+  note "$vendor/android" "arm64-v8a/libtinyasr.a x86_64/libtinyasr.a"
 fi
 if [ "$platform" != android ]; then
   rustup target add aarch64-apple-ios aarch64-apple-ios-sim

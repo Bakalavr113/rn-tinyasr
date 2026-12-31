@@ -49,10 +49,11 @@ static RCTPromiseResolveBlock ok(Pending r) {
 static RCTPromiseRejectBlock no(Pending r) {
   return ^(NSString *c, NSString *text, NSError *) { r->settle([NSString stringWithFormat:@"%@ | %@", c, text]); };
 }
+static NSString *terms = @"";  // of the next calls
 static Pending run(RNTinyASR *m, NSString *path, NSString *model = @"model", NSString *language = @"uk",
                    BOOL decode = NO) {
   auto r = pending();
-  [m transcribe:model vad:@"vad" language:language path:path id:++lastId decode:decode resolve:ok(r) reject:no(r)];
+  [m transcribe:model vad:@"vad" language:language terms:terms path:path id:++lastId decode:decode resolve:ok(r) reject:no(r)];
   return r;
 }
 static Pending load(RNTinyASR *m, NSString *model) {
@@ -62,7 +63,7 @@ static Pending load(RNTinyASR *m, NSString *model) {
 }
 static Pending begin(RNTinyASR *m, int job, NSString *language = @"uk") {
   auto r = pending();
-  [m begin:job model:@"model" vad:@"vad" language:language resolve:ok(r) reject:no(r)];
+  [m begin:job model:@"model" vad:@"vad" language:language terms:terms resolve:ok(r) reject:no(r)];
   return r;
 }
 static Pending push(RNTinyASR *m, int job, NSString *pcm = @"AAA=") {
@@ -77,7 +78,7 @@ static Pending finish(RNTinyASR *m, int job) {
 }
 static Pending listen(RNTinyASR *m, int job) {
   auto r = pending();
-  [m listen:job model:@"model" vad:@"vad" language:@"uk" resolve:ok(r) reject:no(r)];
+  [m listen:job model:@"model" vad:@"vad" language:@"uk" terms:terms resolve:ok(r) reject:no(r)];
   return r;
 }
 static Pending stopListening(RNTinyASR *m, int job) {
@@ -329,6 +330,28 @@ static void keepsASessionToItself() {
   expect("E_ASR | E_CANCELLED", finish(m, 506));
   expectNoModel();
 }
+static void passesTermsOn() {
+  RNTinyASR *m = [RNTinyASR new];
+  terms = @"Ґонта 🙂";
+  const auto with = [](std::string s) {
+    const std::string word = "Привіт 🙂";
+    return s.replace(s.find(word), word.size(), terms.UTF8String);
+  };
+  expect(with(kWords), run(m, @"short.pcm"));
+  expect(with(kWords), run(m, @"long.wav", @"model", @"uk", YES));
+  expect("true", begin(m, 550));
+  expect(with(final(0)), finish(m, 550));
+  takeEvents();
+  auto r = listen(m, 551);
+  takeEvents(1);
+  expect("true", stopListening(m, 551));
+  expect(with(ended("stopped", 0)), r);
+  terms = @"";
+  expect(kWords, run(m, @"short.pcm"));
+  [m invalidate];
+  m = nil;
+  expectNoModel();
+}
 static void listens() {
   RNTinyASR *m = [RNTinyASR new];
   static const int16_t tenth[1600] = {};
@@ -462,6 +485,7 @@ int main() {
     cancelsOnlyTheNamedWork();
     keepsASessionToItself();
     listens();
+    passesTermsOn();
 
     for (int i = 0; i < 100; ++i) @autoreleasepool {
       RNTinyASR *quick = [RNTinyASR new];

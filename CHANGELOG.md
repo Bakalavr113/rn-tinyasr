@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 (not released yet)
+
+- `terms`: names and rare words to expect, for files, pushed audio and the microphone.
+- Paths may be `file://` URIs, as Expo returns them. On Android `audio` may be a `content://` URI.
+- Android x86_64, for emulators on Intel computers and in CI. Built and linked, but not run yet.
+
 ## 0.1.0 (2026-12-31)
 
 First public version.

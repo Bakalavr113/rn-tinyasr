@@ -109,16 +109,18 @@ JAVA(void, load)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, 
   guard(env, at(handle), [&] { at(handle).load(job, utf(env, model), utf(env, vad)); });
 }
 JAVA(jbyteArray, decode)(JNIEnv* env, jobject module, jlong handle, jint job, jbyteArray model, jbyteArray vad,
-                         jbyteArray lang, jbyteArray pcm) {
+                         jbyteArray lang, jbyteArray terms, jbyteArray pcm) {
   return guard(env, at(handle), [&] {
     return bytes(env, at(handle).run(utf(env, model), utf(env, vad), utf(env, lang), utf(env, pcm),
-                                     progress(env, module, at(handle), job), job));
+                                     progress(env, module, at(handle), job), job, utf(env, terms)));
   });
 }
 // A file that Java decodes: openFile, any number of feed, closeFile. feed returns the recognized share.
 JAVA(void, openFile)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, jbyteArray vad, jbyteArray lang,
-                     jdouble seconds) {
-  guard(env, at(handle), [&] { at(handle).openFile(job, utf(env, model), utf(env, vad), utf(env, lang), seconds); });
+                     jbyteArray terms, jdouble seconds) {
+  guard(env, at(handle), [&] {
+    at(handle).openFile(job, utf(env, model), utf(env, vad), utf(env, lang), seconds, {}, utf(env, terms));
+  });
 }
 JAVA(jdouble, feed)(JNIEnv* env, jclass, jlong handle, jobject buffer, jint offset, jint size, jint rate,
                     jint channels) {
@@ -134,9 +136,9 @@ JAVA(jbyteArray, closeFile)(JNIEnv* env, jclass, jlong handle) {
   return guard(env, at(handle), [&] { return bytes(env, at(handle).closeFile()); });
 }
 JAVA(void, begin)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, jbyteArray vad, jbyteArray lang,
-                  jboolean microphone) {
+                  jbyteArray terms, jboolean microphone) {
   guard(env, at(handle), [&] {
-    at(handle).begin(job, utf(env, model), utf(env, vad), utf(env, lang));
+    at(handle).begin(job, utf(env, model), utf(env, vad), utf(env, lang), utf(env, terms));
     if (microphone) at(handle).capture.begin();
   });
 }

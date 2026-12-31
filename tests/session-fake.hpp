@@ -11,6 +11,8 @@ struct FakeSession {
   int active = 0, created = 0, finishes = 0;
   std::atomic_int count{0};       // samples heard, readable from other threads
   std::vector<float> heard;       // by the current session
+  uint32_t beam = 0;              // of the current session
+  std::string terms;
   std::function<std::string(size_t)> push;
   FakeSession& operator=(FakeSession&& o) {
     active = o.active; created = o.created; finishes = o.finishes; count = 0;
@@ -25,12 +27,17 @@ inline const char* answer(tinyasr_session* s, std::string json) {
   s->borrowed = std::move(json);
   return s->borrowed.c_str();
 }
-tinyasr_session* tinyasr_session_new(const tinyasr_models*, const char*, double (*)(), uint32_t, int, char*, size_t) {
+tinyasr_session* tinyasr_session_new(const tinyasr_models*, const char*, double (*)(), uint32_t beam, int, char*, size_t) {
   auto s = new tinyasr_session;  // may throw in jni.cpp
+  fakeSession.beam = beam;
+  fakeSession.terms.clear();
   ++fakeSession.active;
   ++fakeSession.created;
   fakeSession.heard.clear();
   return s;
+}
+void tinyasr_session_set_context(tinyasr_session*, const char* title, const char*, const char*, float) {
+  fakeSession.terms = title;
 }
 const char* tinyasr_session_push(tinyasr_session* s, const float* pcm, size_t n) {
   fakeSession.heard.insert(fakeSession.heard.end(), pcm, pcm + n);

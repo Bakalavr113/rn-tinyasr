@@ -1,6 +1,6 @@
 {
   "name": "rn-tinyasr",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "On-device speech recognition for React Native: files, streams and the microphone",
   "keywords": ["react-native", "expo", "speech-to-text", "speech-recognition", "asr", "offline", "on-device", "transcription"],
   "license": "MIT",
@@ -37,6 +37,7 @@
     "vendor/ENGINE_VERSION",
     "vendor/android/BUILT_FROM",
     "vendor/android/arm64-v8a/libtinyasr.a",
+    "vendor/android/x86_64/libtinyasr.a",
     "vendor/TinyASR.xcframework",
     "RNTinyASR.podspec",
     "scripts/models.mjs",

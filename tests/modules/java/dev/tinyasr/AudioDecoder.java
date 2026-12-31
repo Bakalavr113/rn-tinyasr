@@ -1,5 +1,6 @@
 package dev.tinyasr;
 
+import com.facebook.react.bridge.ReactApplicationContext;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.*;
@@ -10,7 +11,8 @@ final class AudioDecoder {
     void open(double seconds);
     void accept(ByteBuffer pcm, int offset, int size, int rate, int channels);
   }
-  static void decode(String path, Sink sink) throws IOException {
+  static void decode(ReactApplicationContext context, String path, Sink sink) throws IOException {
+    if (context == null) throw new IOException("no context for a content URI");
     Path file = Paths.get(path);
     if (!Files.isRegularFile(file)) throw new IOException("E_PCM");
     byte[] wav = Files.readAllBytes(file);
