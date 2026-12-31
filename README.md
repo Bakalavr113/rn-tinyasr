@@ -10,7 +10,7 @@ Speech recognition on the device for React Native. No server, no API key, no net
 
 The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). The default model knows English, Russian and Ukrainian and takes 39 MB.
 
-> **Status: 0.1.0, first release.** Files and pushed audio are tested on an iPhone 14 Pro and a simulator. The microphone has not been tried on a real device yet. The Android code is complete but this version has not been built with Gradle or run on an Android device. See [Platforms](#platforms).
+> **Status: 0.1.0, first release.** Files and pushed audio are tested on an iPhone 14 Pro, an iOS simulator and an Android emulator. Not tried yet: recognizing speech from a real microphone, and any physical Android phone. See [Platforms](#platforms).
 
 ## Installation
 
@@ -168,7 +168,7 @@ The model stays in memory after the first call. Call `release()` when you do not
 | React Native | 0.80 or newer | 0.88.2 (Expo 58) |
 | iOS | 15.6 or newer, arm64 | iPhone 14 Pro (iOS 27.2.1) and iOS 26.1 simulator, release builds. The microphone only with automated stand-ins |
 | iOS simulator | Apple silicon | yes |
-| Android | API 24 or newer, arm64-v8a | Compiled and unit-tested on a computer. **No Gradle build, no device** |
+| Android | API 24 or newer, arm64-v8a | Android 15 emulator, release build with R8: files (WAV, M4A, MP3), pushed audio, and starting and stopping the microphone with silence. **No physical phone** |
 
 Not supported: Intel simulators, 32-bit and x86 Android, the old architecture, the web.
 
@@ -180,9 +180,10 @@ Measured with one 4.8 s Ukrainian recording, one thread, beam 1.
 |---|---|---|---|
 | Engine alone | iPhone 14 Pro, 2,415 runs in 300 s | 124 ms | 38 times faster than the speech |
 | Call from JavaScript, `pcm` file | iPhone 14 Pro, 500 runs | 119 ms | 40 times |
+| The same | Android 15 emulator on the same Mac, 500 runs | 129 ms | 37 times |
 | The same | iOS simulator on an Apple silicon Mac, 500 runs | 104 ms | 46 times |
 
-The first row was measured in another app without React Native, so do not compare it with the second to the millisecond. No row includes the microphone or the decoding of compressed audio, and the simulator says nothing about phones. In the second row the longest pause of the JavaScript thread was 21 ms. In the first, the app took at most 109 MiB of memory (RSS); the phone was charging and in a second run became warm (thermal state "fair") after 258 s. Battery use has not been measured.
+The first row was measured in another app without React Native, so do not compare it with the second to the millisecond. No row includes the microphone or the decoding of compressed audio, and the emulator and simulator say nothing about phones. In the second row the longest pause of the JavaScript thread was 21 ms. In the first, the app took at most 109 MiB of memory (RSS); the phone was charging and in a second run became warm (thermal state "fair") after 258 s. Battery use has not been measured.
 
 Word error rate on 80 Ukrainian recordings of [FLEURS](https://huggingface.co/datasets/google/fleurs), on a Mac: TinyASR 7.8 %, Whisper small (Q5) 19.4 %, base 38.1 %, tiny 55.0 %. A small sample: expect other numbers with your speakers and microphones.
 

@@ -91,6 +91,7 @@ export default function App() {
       onPartial: words => setPartial(joinWords(words)),
       onFinal: words => { all.push(...words); setFinal(joinWords(all)); },
     });
+    setModel(getModelState());
     say('Listening…');
     const {words, reason} = await recorder.current.done;
     return `${endings[reason]}: ${words.length} words`;
