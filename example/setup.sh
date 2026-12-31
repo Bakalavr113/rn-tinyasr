@@ -51,13 +51,22 @@ fi
 # The archives are published: they must not name the folders of this computer.
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
 build() { (cd "$engine" && cargo "$@" --release --features c-api); }
+# Copies a library without debug information and LLVM bitcode, which are five sixths of it. No app contains
+# either; the linked result is the same to the byte. The tool comes with Rust and handles both platforms.
+slim() {
+  mkdir -p "$(dirname "$2")"
+  DYLD_FALLBACK_LIBRARY_PATH="$sysroot/lib" "$sysroot"/lib/rustlib/*/bin/rust-objcopy --strip-debug \
+    --remove-section=.llvmbc --remove-section=.llvmcmd \
+    --remove-section=__LLVM,__bitcode --remove-section=__LLVM,__cmdline "$1" "$2"
+}
+sysroot=$(rustc --print sysroot)
 # What scripts/package.mjs compares: the commit and the hashes of the libraries built from it.
 note() { (cd "$1" && hashes=$(shasum -a 256 $2) && printf 'commit %s\n%s\n' "$commit" "$hashes" > BUILT_FROM); }
 if [ "$platform" != ios ]; then
   rustup target add aarch64-linux-android
   build ndk -t arm64-v8a -P 24 build
   mkdir -p "$vendor/android/arm64-v8a"
-  cp "$engine/target/aarch64-linux-android/release/libtinyasr.a" "$new_vendor/"
+  slim "$engine/target/aarch64-linux-android/release/libtinyasr.a" "$new_vendor/libtinyasr.a"
   mv "$new_vendor/libtinyasr.a" "$vendor/android/arm64-v8a/"
   note "$vendor/android" arm64-v8a/libtinyasr.a
 fi
@@ -66,9 +75,11 @@ if [ "$platform" != android ]; then
   export IPHONEOS_DEPLOYMENT_TARGET=15.6
   build build --target aarch64-apple-ios
   build build --target aarch64-apple-ios-sim
+  slim "$engine/target/aarch64-apple-ios/release/libtinyasr.a" "$new_vendor/device/libtinyasr.a"
+  slim "$engine/target/aarch64-apple-ios-sim/release/libtinyasr.a" "$new_vendor/simulator/libtinyasr.a"
   xcodebuild -create-xcframework \
-    -library "$engine/target/aarch64-apple-ios/release/libtinyasr.a" \
-    -library "$engine/target/aarch64-apple-ios-sim/release/libtinyasr.a" \
+    -library "$new_vendor/device/libtinyasr.a" \
+    -library "$new_vendor/simulator/libtinyasr.a" \
     -output "$new_vendor/TinyASR.xcframework"
   note "$new_vendor/TinyASR.xcframework" "$(cd "$new_vendor/TinyASR.xcframework" && find * -type f | sort)"
   if [ -e "$framework" ]; then mv "$framework" "$new_vendor/old"; fi
