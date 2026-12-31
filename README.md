@@ -10,7 +10,7 @@ Speech recognition on the device for React Native. No server, no API key, no net
 
 The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). The default model knows English, Russian and Ukrainian and takes 39 MB.
 
-> **Status: 0.1.0, first release.** Files and pushed audio are tested on an iPhone 14 Pro, an iOS simulator and an Android emulator. Not tried yet: recognizing speech from a real microphone, and any physical Android phone. See [Platforms](#platforms).
+> **Status: 0.1.0, first release.** Files and pushed audio are tested on an iPhone 14 Pro, an iOS simulator and an Android emulator. Live speech, and leaving the app during a recording, were tried by hand on the iPhone. Not tried yet: a physical Android phone, and calls or headphones during a recording. See [Platforms](#platforms).
 
 ## Installation
 
@@ -166,7 +166,7 @@ The model stays in memory after the first call. Call `release()` when you do not
 | | Supported | Tested for this version |
 |---|---|---|
 | React Native | 0.80 or newer | 0.88.2 (Expo 58) |
-| iOS | 15.6 or newer, arm64 | iPhone 14 Pro (iOS 27.2.1) and iOS 26.1 simulator, release builds. The microphone only with automated stand-ins |
+| iOS | 15.6 or newer, arm64 | iPhone 14 Pro (iOS 27.2.1) and iOS 26.1 simulator, release builds. Live speech and leaving the app tried by hand on the iPhone; calls and headphones during a recording not tried on a device |
 | iOS simulator | Apple silicon | yes |
 | Android | API 24 or newer, arm64-v8a | Android 15 emulator, release build with R8: files (WAV, M4A, MP3), pushed audio, and starting and stopping the microphone with silence. **No physical phone** |
 

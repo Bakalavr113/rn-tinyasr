@@ -13,4 +13,4 @@ First public version.
 - `tinyasr-models` downloads and checks the model files.
 - React Native 0.80 is now the oldest version, because the native events need it.
 
-Known limits: not tried on a physical Android phone. Speech from a real microphone has not been tried.
+Known limits: not tried on a physical Android phone. Calls and headphones during a recording have not been tried on a real device.
