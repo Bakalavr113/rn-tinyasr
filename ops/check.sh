@@ -10,7 +10,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 # Copy only the native test inputs, never credentials or recordings.
-for f in tests/check.sh tests/engine.cpp cpp/Engine.hpp android/bridge.cpp vendor/include/tinyasr.h; do
+for f in tests/check.sh tests/engine.cpp tests/session-fake.hpp cpp/Engine.hpp cpp/CaptureBuffer.hpp cpp/Resampler.hpp \
+  android/bridge.cpp vendor/include/tinyasr.h; do
   test -f "$f" && test ! -L "$f" || exit 1
   mkdir -p "$work/$(dirname "$f")"
   cp "$f" "$work/$f"

@@ -9,7 +9,7 @@ skills:
   - rust-ffi
 ---
 
-You implement the Android side of react-native-tinyasr. The main session gives you a goal, a settled contract and an acceptance check. AGENTS.md invariants apply.
+You implement the Android side of rn-tinyasr. The main session gives you a goal, a settled contract and an acceptance check. AGENTS.md invariants apply.
 
 ## Scope
 

@@ -1,13 +1,18 @@
-# react-native-tinyasr
+# rn-tinyasr
 
 React Native New Architecture library for on-device speech recognition.
-Early prototype: file transcription only. No streaming API, cancellation or
-microphone capture exists. Do not describe planned features as implemented.
+Files, pushed audio and the microphone, with progress and cancellation.
+Do not describe planned or untested features as done; the README's Platforms
+table says what was tested.
 
 ## Layout
 - `src/` public TypeScript API and the Codegen spec (`NativeTinyASR.ts`)
-- `cpp/Engine.hpp` shared engine wrapper; all recognition logic belongs here
-- `android/` Java TurboModule and JNI bridge; `ios/` Objective-C++ TurboModule
+- `cpp/Engine.hpp` shared engine wrapper; all recognition logic belongs here.
+  `CaptureBuffer.hpp` holds microphone audio, `Resampler.hpp` converts files
+- `android/` Java TurboModule and JNI bridge; `ios/` Objective-C++ TurboModule;
+  each with its audio decoder and microphone
+- `scripts/` model download for users and the checked npm archive
+- `example/` Expo app with a self test and a benchmark
 - `vendor/` pinned TinyASR C API; never edit the header by hand
 
 ## Verify
@@ -24,8 +29,10 @@ unexecuted check as passed.
 - Every promise settles exactly once, and the busy flag is cleared on every path.
 - No C++ exception crosses JNI or Objective-C. Rust panics abort the process, so
   validate input before calling TinyASR.
-- C API objects are owned by `unique_ptr`. Strings returned by a session are
+- C API objects are owned by `unique_ptr`. Strings returned by a file are
   valid only until its next call; copy them.
+- The microphone opens only after an explicit user action, never from a script or
+  a link, and closes on stop, cancel, interruption, background and reload.
 - Android and iOS expose the same methods, error codes and results.
 - Runtime code makes no network calls and never logs audio, transcripts or paths.
 

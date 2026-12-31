@@ -1,16 +1,49 @@
 {
-  "name":"react-native-tinyasr",
-  "version":"0.0.1-alpha.0",
-  "private":true,
-  "react-native":"src/index.ts",
-  "main":"src/index.ts",
-  "types":"src/index.ts",
-  "peerDependencies":{"react-native":">=0.79","react":"*"},
-  "codegenConfig":{
-    "name":"TinyASRSpec",
-    "type":"modules",
-    "jsSrcsDir":"src",
-    "android":{"javaPackageName":"dev.tinyasr"},
-    "ios":{"modulesProvider":{"TinyASR":"RNTinyASR"}}
-  }
+  "name": "rn-tinyasr",
+  "version": "0.2.0",
+  "description": "On-device speech recognition for React Native: files, streams and the microphone",
+  "keywords": ["react-native", "expo", "speech-to-text", "speech-recognition", "asr", "offline", "on-device", "transcription"],
+  "license": "MIT",
+  "author": "Stas Shmiriov",
+  "homepage": "https://github.com/Bakalavr113/rn-tinyasr#readme",
+  "repository": {"type": "git", "url": "git+https://github.com/Bakalavr113/rn-tinyasr.git"},
+  "bugs": "https://github.com/Bakalavr113/rn-tinyasr/issues",
+  "react-native": "src/index.ts",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "sideEffects": false,
+  "peerDependencies": {
+    "react": "*",
+    "react-native": ">=0.80"
+  },
+  "codegenConfig": {
+    "name": "TinyASRSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": {"javaPackageName": "dev.tinyasr"},
+    "ios": {"modulesProvider": {"TinyASR": "RNTinyASR"}}
+  },
+  "bin": {"tinyasr-models": "scripts/models.mjs"},
+  "files": [
+    "src",
+    "cpp",
+    "ios",
+    "android/src",
+    "android/bridge.cpp",
+    "android/build.gradle",
+    "android/consumer-rules.pro",
+    "android/CMakeLists.txt",
+    "vendor/include",
+    "vendor/ENGINE_VERSION",
+    "vendor/android/BUILT_FROM",
+    "vendor/android/arm64-v8a/libtinyasr.a",
+    "vendor/android/x86_64/libtinyasr.a",
+    "vendor/TinyASR.xcframework",
+    "RNTinyASR.podspec",
+    "scripts/models.mjs",
+    "scripts/models.json",
+    "CHANGELOG.md",
+    "TinyASR-LICENSE",
+    "THIRD_PARTY.md"
+  ]
 }

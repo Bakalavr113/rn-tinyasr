@@ -8,10 +8,19 @@ react {
 android {
   namespace "dev.tinyasr"
   compileSdk rootProject.ext.compileSdkVersion
+  // Otherwise Gradle asks for its own default NDK next to the app's.
+  if (rootProject.ext.has("ndkVersion")) ndkVersion rootProject.ext.ndkVersion
   defaultConfig {
     minSdk 24
     consumerProguardFiles "consumer-rules.pro"
     externalNativeBuild { cmake { cppFlags "-std=c++17 -fexceptions" } }
+    // Only what the engine was built for; elsewhere the app installs and the calls reject.
+    // React Native applies reactNativeArchitectures to the app module only.
+    def built = (file("../vendor/android").listFiles() ?: []).findAll { new File(it, "libtinyasr.a").exists() }*.name
+    def wanted = rootProject.findProperty("reactNativeArchitectures")?.split(",")*.trim() ?: built
+    def archs = built.intersect(wanted)
+    if (!archs) throw new GradleException("rn-tinyasr has no engine for $wanted, only for $built")
+    ndk { abiFilters(*archs) }
   }
   externalNativeBuild { cmake { path "CMakeLists.txt" } }
 }

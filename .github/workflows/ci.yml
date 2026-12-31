@@ -16,6 +16,12 @@ jobs:
       - name: JNI headers must exist, so the JNI check cannot be skipped
         run: test -f "$JAVA_HOME/include/jni.h"
       - run: sh tests/check.sh
+      - run: sh tests/modules.sh
+      - run: sh tests/setup.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node --experimental-strip-types --test tests/index.test.mjs tests/models.test.mjs
   sandbox:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

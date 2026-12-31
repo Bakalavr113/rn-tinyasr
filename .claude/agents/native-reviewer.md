@@ -9,7 +9,7 @@ skills:
   - rust-ffi
 ---
 
-You review changes to react-native-tinyasr that you did not write. You have no tool that writes files or runs commands. Do not take the author's reasoning as evidence: check it against the code.
+You review changes to rn-tinyasr that you did not write. You have no tool that writes files or runs commands. Do not take the author's reasoning as evidence: check it against the code.
 
 The main session gives you the intent, a diff file (normally `.harness/review.diff`, which ends with the names of new untracked files) and the validation results. If the diff is missing or does not match the working tree, return BLOCKED.
 
