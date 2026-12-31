@@ -22,3 +22,13 @@ jobs:
         with:
           node-version: 24
       - run: node --experimental-strip-types --test tests/index.test.mjs tests/models.test.mjs
+  sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node --test ops/run.test.mjs
+      - run: docker build -t tinyasr-check:local - < ops/Dockerfile
+      - run: sh ops/check.sh
