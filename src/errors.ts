@@ -1,5 +1,5 @@
 export type ErrorReason =
-  | 'E_ARGUMENT' // a path, language or sample array that cannot be right
+  | 'E_ARGUMENT' // a path, language, list of terms or sample array that cannot be right
   | 'E_BUSY' // another transcription, session or recording is running
   | 'E_CANCELLED' // by cancel(), an AbortSignal or a reload of the app
   | 'E_MODEL' // the model or VAD file is missing, damaged or of another version

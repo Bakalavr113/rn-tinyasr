@@ -156,7 +156,7 @@ class Engine {
   // moves its times.
   static constexpr size_t restartAfter = 30 * second, again = 2 * second;
   Session session{nullptr, tinyasr_session_free};
-  string language;
+  string language, terms;
   std::vector<float> tail, samples;
   int64_t heard = 0, offset = 0;
   size_t quiet = 0;
@@ -173,6 +173,12 @@ class Engine {
     if (lang.empty() || lang.find('\0') != string::npos || lang.find(',') != string::npos)
       throw runtime_error("E_SESSION expected one language");
   }
+  // The engine extracts about 30 names from this text by itself.
+  static void requireTerms(const string& terms) {
+    if (terms.size() > 65536 || terms.find('\0') != string::npos) throw runtime_error("E_SESSION bad terms");
+  }
+  // Greedy decoding ignores terms. They matter to a search only, here with the engine's own default width.
+  static uint32_t beam(const string& terms) { return terms.empty() ? 1 : 4; }
   void prepare(int id, const string& path, const string& vad) {
     check(id);
     for (const auto& p : {path, vad})
@@ -231,8 +237,9 @@ class Engine {
   void startSession() {
     char err[512]{};
     session.reset();
-    session.reset(tinyasr_session_new(model.get(), language.c_str(), nullptr, 1, 0, err, sizeof err));
+    session.reset(tinyasr_session_new(model.get(), language.c_str(), nullptr, beam(terms), 0, err, sizeof err));
     if (!session) throw runtime_error(string("E_SESSION ") + err);
+    if (!terms.empty()) tinyasr_session_set_context(session.get(), terms.c_str(), nullptr, nullptr, 0);
     quiet = 0;
     shown = false;
   }
@@ -284,13 +291,15 @@ public:
   // A recorded file in blocks. `seconds` may be an estimate and only serves the progress. After an exception
   // call discard().
   void openFile(int id, const string& path, const string& vad, const string& lang, double seconds,
-                Progress progress = {}) {
+                Progress progress = {}, const string& names = {}) {
     if (session || job) throw runtime_error("E_BUSY");
     requireLanguage(lang);
+    requireTerms(names);
     prepare(id, path, vad);
     char err[512]{};
-    File file(tinyasr_file_new(model.get(), lang.c_str(), 1, err, sizeof err), tinyasr_file_free);
+    File file(tinyasr_file_new(model.get(), lang.c_str(), beam(names), err, sizeof err), tinyasr_file_free);
     if (!file) throw runtime_error(string("E_SESSION ") + err);
+    if (!names.empty()) tinyasr_file_set_context(file.get(), names.c_str(), nullptr, nullptr, 0);
     job.reset(new FileJob{id, std::move(file), seconds, std::move(progress)});
     report(0);
   }
@@ -326,12 +335,12 @@ public:
     return result;
   }
   string run(const string& path, const string& vad, const string& lang, const string& pcm,
-             const Progress& progress = {}, int id = 0) try {
+             const Progress& progress = {}, int id = 0, const string& names = {}) try {
     check(id);
     Recording recording(pcm);
     const int64_t bytes = recording.size();
     if (bytes <= 0 || bytes % 2) throw runtime_error("E_PCM");
-    openFile(id, path, vad, lang, bytes / 32000.0, progress);
+    openFile(id, path, vad, lang, bytes / 32000.0, progress, names);
     std::vector<int16_t> input(second);
     for (auto left = bytes; left > 0;) {
       const auto n = std::min<int64_t>(left / 2, input.size());
@@ -346,11 +355,13 @@ public:
   }
 
   // Live audio. push() and finish() return a JSON array of batches. After an exception call discard().
-  void begin(int id, const string& path, const string& vad, const string& lang) {
+  void begin(int id, const string& path, const string& vad, const string& lang, const string& names = {}) {
     if (session || job) throw runtime_error("E_BUSY");
     requireLanguage(lang);
+    requireTerms(names);
     prepare(id, path, vad);
     language = lang;
+    terms = names;
     heard = offset = 0;
     startSession();
     owner = id;

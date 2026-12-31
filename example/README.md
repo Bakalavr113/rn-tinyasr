@@ -35,8 +35,8 @@ at once.
 Rebuild the app afterwards. An iPhone also needs a signing team: open `ios/*.xcworkspace`
 once and choose it under Signing & Capabilities.
 
-Android builds are arm64 only: phones, and emulators on Apple Silicon. iOS builds are arm64
-only too: iPhones, and simulators on Apple Silicon, not Intel Macs.
+Android builds are for 64-bit phones and emulators, arm64 and x86_64. iOS builds are arm64
+only: iPhones, and simulators on Apple Silicon, not Intel Macs.
 
 ## Test and measure
 

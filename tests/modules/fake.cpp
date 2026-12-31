@@ -15,8 +15,8 @@
 #include <string>
 
 struct tinyasr_models { std::string path; int files = 0; };
-struct tinyasr_session { tinyasr_models* model; size_t heard = 0; std::string json; };
-struct tinyasr_file { tinyasr_models* model; int ready = 0; size_t heard = 0; bool finished = false; };
+struct tinyasr_session { tinyasr_models* model; size_t heard = 0; std::string json{}, text = "Привіт 🙂"; };
+struct tinyasr_file { tinyasr_models* model; int ready = 0; size_t heard = 0; bool finished = false; std::string json{}, text = "Привіт 🙂"; };
 
 static std::mutex lock;
 static std::condition_variable changed;
@@ -116,6 +116,11 @@ tinyasr_file* tinyasr_file_new(const tinyasr_models* model, const char* lang, ui
   created(f);
   return f;
 }
+// Terms take the place of the word, so that a test sees them arrive.
+void tinyasr_file_set_context(tinyasr_file* f, const char* title, const char*, const char*, float) {
+  Call c(alive(f)->model->path, -1);
+  f->text = title;
+}
 void tinyasr_file_free(tinyasr_file* f) {
   Call c(alive(f)->model->path, -1);
   --alive(f->model)->files;
@@ -136,7 +141,8 @@ void tinyasr_file_finish(tinyasr_file* f) {
 }
 const char* tinyasr_file_next(tinyasr_file* f) {
   Call c(alive(f)->model->path, NEXT);
-  return f->ready-- > 0 ? "[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":1}]" : nullptr;
+  f->json = "[{\"text\":\"" + f->text + "\",\"start\":0,\"end\":1}]";
+  return f->ready-- > 0 ? f->json.c_str() : nullptr;
 }
 float tinyasr_file_position(const tinyasr_file* f) { return alive(f)->heard / 16000.f; }
 
@@ -147,9 +153,13 @@ tinyasr_session* tinyasr_session_new(const tinyasr_models* model, const char* la
   Call c(m->path, -1);
   if (std::strcmp(lang, "uk")) { std::snprintf(err, n, "no such language, only: uk, no-Bokmål 🙂"); return nullptr; }
   ++m->files;
-  auto s = new tinyasr_session{m, 0, {}};
+  auto s = new tinyasr_session{m};
   created(s);
   return s;
+}
+void tinyasr_session_set_context(tinyasr_session* s, const char* title, const char*, const char*, float) {
+  Call c(alive(s)->model->path, -1);
+  s->text = title;
 }
 void tinyasr_session_free(tinyasr_session* s) {
   Call c(alive(s)->model->path, -1);
@@ -167,7 +177,7 @@ const char* tinyasr_session_push(tinyasr_session* s, const float*, size_t n) {
 }
 const char* tinyasr_session_finish(tinyasr_session* s) {
   Call c(alive(s)->model->path, FINISH);
-  s->json = "[{\"type\":\"commit\",\"words\":[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":" +
+  s->json = "[{\"type\":\"commit\",\"words\":[{\"text\":\"" + s->text + "\",\"start\":0,\"end\":" +
             std::to_string(s->heard / 1600) + "}]}]";
   return s->json.c_str();
 }

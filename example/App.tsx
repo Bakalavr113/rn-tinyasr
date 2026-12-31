@@ -7,7 +7,7 @@ import {
   getModelState, loadModel, release, startListening, transcribe, TinyASRError,
   type ErrorReason, type ModelState, type Recorder, type Recording, type Word,
 } from 'rn-tinyasr';
-import {bundledModels, bundledSample, pickAudio, readSamples, save} from './files';
+import {bundledModels, bundledSample, copyToCache, pickAudio, readSamples, save} from './files';
 import {benchmark, type Report} from './benchmark';
 import {selftest} from './selftest';
 
@@ -75,9 +75,13 @@ export default function App() {
     say('Transcribing…');
     let audio = 0;
     const start = performance.now();
-    const words = await transcribe({
-      ...files, ...file, language: 'uk', signal,
+    const run = (from: typeof file) => transcribe({
+      ...files, ...from, language: 'uk', signal,
       onProgress: (share, duration) => { audio = duration; setProgress(share); },
+    });
+    const words = await run(file).catch(async e => {
+      if (e.reason === 'E_PCM' && 'audio' in file && file.audio.startsWith('content:')) return run(await copyToCache(file.audio));
+      throw e;
     });
     setFinal(joinWords(words));
     setTiming({audio, seconds: (performance.now() - start) / 1000});

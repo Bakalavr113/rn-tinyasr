@@ -33,8 +33,9 @@ public class ModuleTest {
   }
   static TinyASRModule module() { return new TinyASRModule(new ReactApplicationContext()); }
   static int lastId = 0;
+  static String terms = ""; // of the next calls
   static Result run(TinyASRModule m, String model, String language, String path, boolean decode) {
-    Result r = new Result(); m.transcribe(model, "vad", language, path, ++lastId, decode, r); return r;
+    Result r = new Result(); m.transcribe(model, "vad", language, terms, path, ++lastId, decode, r); return r;
   }
   static Result run(TinyASRModule m, String model, String language, String pcm) {
     return run(m, model, language, pcm, false);
@@ -43,14 +44,14 @@ public class ModuleTest {
     Result r = new Result(); m.load(++lastId, model, "vad", r); return r;
   }
   static Result begin(TinyASRModule m, int job, String language) {
-    Result r = new Result(); m.begin(job, "model", "vad", language, r); return r;
+    Result r = new Result(); m.begin(job, "model", "vad", language, terms, r); return r;
   }
   static Result begin(TinyASRModule m, int job) { return begin(m, job, "uk"); }
   static Result push(TinyASRModule m, int job, String pcm) { Result r = new Result(); m.push(job, pcm, r); return r; }
   static Result push(TinyASRModule m, int job) { return push(m, job, "AAA="); }
   static Result finish(TinyASRModule m, int job) { Result r = new Result(); m.finish(job, r); return r; }
   static Result listen(TinyASRModule m, int job) {
-    Result r = new Result(); m.listen(job, "model", "vad", "uk", r); return r;
+    Result r = new Result(); m.listen(job, "model", "vad", "uk", terms, r); return r;
   }
   static Result stopListening(TinyASRModule m, int job) {
     Result r = new Result(); m.stopListening(job, r); return r;
@@ -338,6 +339,21 @@ public class ModuleTest {
     check(takeEvents().isEmpty(), "an event after invalidate()");
     expectNoModel();
   }
+  static void passesTermsOn() throws Exception {
+    TinyASRModule m = module();
+    terms = "Ґонта 🙂";
+    for (String path : new String[] {"short.pcm", "long.wav"})
+      expect(WORDS.replace("Привіт 🙂", terms), run(m, "model", "uk", path, path.endsWith("wav")));
+    expect("true", begin(m, 550));
+    expect(last(0).replace("Привіт 🙂", terms), finish(m, 550));
+    Result r = start(m);
+    expect("true", stopListening(m, job));
+    expect(ended("stopped", 0).replace("Привіт 🙂", terms), r);
+    terms = "";
+    expect(WORDS, run(m, "short.pcm"));
+    m.invalidate();
+    expectNoModel();
+  }
   static void cases() throws Exception {
     TinyASRModule m = module();
     expect(WORDS, run(m, "short.pcm"));
@@ -389,6 +405,7 @@ public class ModuleTest {
     cancelsOnlyTheNamedWork();
     keepsASessionToItself();
     listens();
+    passesTermsOn();
 
     // The worker thread cannot start: the promise settles and the next call works.
     TinyASRModule starved = module();

@@ -13,15 +13,17 @@ type NativeEvent = {
 export interface Spec extends TurboModule {
   readonly onEvent: CodegenTypes.EventEmitter<NativeEvent>;
   modelState(): string;
+  // `terms` is one text, "" for none
   load(id: number, model: string, vad: string): Promise<boolean>;
   unload(): Promise<boolean>;
   // decode: the file is WAV, M4A or MP3, not headerless PCM
-  transcribe(model: string, vad: string, language: string, path: string, id: number, decode: boolean): Promise<string>;
-  begin(id: number, model: string, vad: string, language: string): Promise<boolean>;
+  transcribe(model: string, vad: string, language: string, terms: string, path: string, id: number,
+    decode: boolean): Promise<string>;
+  begin(id: number, model: string, vad: string, language: string, terms: string): Promise<boolean>;
   push(id: number, pcm: string): Promise<string>; // base64 of PCM16LE
   finish(id: number): Promise<string>;
   // Settles when the recording has ended, for whatever reason, with its last batches.
-  listen(id: number, model: string, vad: string, language: string): Promise<string>;
+  listen(id: number, model: string, vad: string, language: string, terms: string): Promise<string>;
   stopListening(id: number): Promise<boolean>;
   cancel(id: number): Promise<boolean>;
 }

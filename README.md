@@ -6,13 +6,14 @@ Speech recognition on the device for React Native. No server, no API key, no net
 - The microphone, with partial and final words
 - Your own audio stream, pushed from JavaScript
 - Start and end time of every word
+- Names and rare words you expect, as hints
 - iOS and Android through one API; the engine comes compiled, so you do not need Rust
 
 Not to be confused with `react-native-tinyasr` on npm, a separate project by another author on the same engine.
 
 The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). The default model knows English, Russian and Ukrainian and takes 39 MB; [37 others](#models) cover about 70 more languages.
 
-> **Status: 0.1.0, first release.** Files and pushed audio are tested on an iPhone 14 Pro, an iOS simulator and an Android emulator. Live speech, and leaving the app during a recording, were tried by hand on the iPhone. Not tried yet: a physical Android phone, and calls or headphones during a recording. See [Platforms](#platforms).
+> **Status: early.** Files and pushed audio are tested on an iPhone 14 Pro, an iOS simulator and an Android emulator. Live speech, and leaving the app during a recording, were tried by hand on the iPhone. Not tried yet: a physical Android phone, and calls or headphones during a recording. See [Platforms](#platforms).
 
 ## Installation
 
@@ -26,10 +27,10 @@ npx pod-install                     # iOS without Expo
 
 Rebuild the app afterwards. The library has native code, so it does not run in Expo Go.
 
-The package holds arm64 libraries only. For Android, build only that architecture, in `android/gradle.properties`:
+The package has no libraries for 32-bit Android. Build only the 64-bit architectures, in `android/gradle.properties`:
 
 ```properties
-reactNativeArchitectures=arm64-v8a
+reactNativeArchitectures=arm64-v8a,x86_64
 ```
 
 Microphone only: add `NSMicrophoneUsageDescription` to `Info.plist` and `android.permission.RECORD_AUDIO` to `AndroidManifest.xml`. The library does not add them for you, because an app that only reads files needs neither.
@@ -40,15 +41,15 @@ Microphone only: add `NSMicrophoneUsageDescription` to `Info.plist` and `android
 import {transcribe} from 'rn-tinyasr';
 
 const words = await transcribe({
-  model: '/absolute/path/en-ru-uk.tzf',
-  vad: '/absolute/path/silero_vad.onnx',
+  model: 'file:///path/to/en-ru-uk.tzf',
+  vad: 'file:///path/to/silero_vad.onnx',
   language: 'uk',
-  audio: '/absolute/path/voice.m4a',
+  audio: 'file:///path/to/voice.m4a',
 });
 console.log(words.map(w => (w.join ? '' : ' ') + w.text).join('').trim());
 ```
 
-All paths are absolute paths on the device, without `file://`. See [Models](#models) for how to get them there.
+Files are on the device: `file://` URIs or absolute paths. On Android `audio` may also be a `content://` URI, as file pickers return. Some cloud providers stream the file instead of opening it, which fails with `E_PCM`, or download it first, which `signal` cannot interrupt: copy such files into the app before. See [Models](#models) for how to get them there.
 
 ## The microphone
 
@@ -80,13 +81,32 @@ const words = await session.finish();
 
 Await each `push()`. Up to 30 seconds may wait; after that it rejects with `E_OVERFLOW`.
 
+## Names and rare words
+
+```ts
+await transcribe({model, vad, language: 'uk', audio, terms: ['Ковальчук', 'Крижопіль', 'Pavel Durov']});
+```
+
+`terms` makes the words you list likelier, in all three functions. It guarantees nothing:
+
+| Synthetic voices, one name in a sentence | Without `terms` | With all 20 names as `terms` |
+|---|---|---|
+| Ukrainian, 40 sentences | 19 names right | 34 |
+| English, 100 sentences | 8 | 36 |
+
+28 sentences without a name kept their words. Real speech has not been measured.
+
+- The engine picks about 30 names from the list, and ignores words under three letters and words it already knows well.
+- In live speech a term may appear only when the sentence is recognized again, not in the first draft.
+- With `terms` the engine searches wider (beam 4 instead of 1). On a Mac, files took 1.2 times and live speech 1.4 times as long.
+
 ## API
 
 | Function | Result |
 |---|---|
-| `transcribe({model, vad, language, audio \| pcm, onProgress?, signal?})` | `Promise<Word[]>` |
-| `createSession({model, vad, language, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{push, finish, cancel}>` |
-| `startListening({model, vad, language, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{stop, cancel, done}>` |
+| `transcribe({model, vad, language, audio \| pcm, terms?, onProgress?, signal?})` | `Promise<Word[]>` |
+| `createSession({model, vad, language, terms?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{push, finish, cancel}>` |
+| `startListening({model, vad, language, terms?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{stop, cancel, done}>` |
 | `loadModel({model, vad, signal?})` | Loads ahead of the first use; optional |
 | `getModelState()` | `'unloaded' \| 'loading' \| 'ready'` |
 | `release()` | Frees the model |
@@ -105,7 +125,7 @@ Every rejection is a `TinyASRError`. `code` is `E_BUSY` or `E_ASR`; `reason` say
 
 | `reason` | Meaning |
 |---|---|
-| `E_ARGUMENT` | A path, language or sample array that cannot be right |
+| `E_ARGUMENT` | A path, language, list of terms or sample array that cannot be right |
 | `E_BUSY` | Another transcription, session or recording is running |
 | `E_CANCELLED` | By `cancel()`, an `AbortSignal` or a reload of the app |
 | `E_MODEL` | The model or VAD file is missing, damaged, of another version, or the VAD is over 16 MiB |
@@ -127,7 +147,7 @@ Use a [development build](https://docs.expo.dev/develop/development-builds/intro
   "expo": {
     "ios": {"infoPlist": {"NSMicrophoneUsageDescription": "Your speech is recognized on this device."}},
     "android": {"permissions": ["android.permission.RECORD_AUDIO"]},
-    "plugins": [["expo-build-properties", {"android": {"buildArchs": ["arm64-v8a"]}}]]
+    "plugins": [["expo-build-properties", {"android": {"buildArchs": ["arm64-v8a", "x86_64"]}}]]
   }
 }
 ```
@@ -161,12 +181,9 @@ module.exports = config;
 ```ts
 import {Asset} from 'expo-asset';
 
-async function pathOf(asset: number) {
-  const {localUri} = await Asset.fromModule(asset).downloadAsync();
-  return decodeURIComponent(localUri!.replace('file://', ''));
-}
-const model = await pathOf(require('./assets/models/en-ru-uk.tzf'));
-const vad = await pathOf(require('./assets/models/silero_vad.onnx'));
+const uriOf = async (asset: number) => (await Asset.fromModule(asset).downloadAsync()).localUri!;
+const model = await uriOf(require('./assets/models/en-ru-uk.tzf'));
+const vad = await uriOf(require('./assets/models/silero_vad.onnx'));
 ```
 
 You can also download a model in your app and pass its path. Any uncompressed `.tzf` for the same engine revision works. Load only files you trust, and call `release()` before you overwrite one.
@@ -180,9 +197,9 @@ The model stays in memory after the first call. Call `release()` when you do not
 | React Native | 0.80 or newer | 0.88.2 (Expo 58) |
 | iOS | 15.6 or newer, arm64 | iPhone 14 Pro (iOS 27.2.1) and iOS 26.1 simulator, release builds. Live speech and leaving the app tried by hand on the iPhone; calls and headphones during a recording not tried on a device |
 | iOS simulator | Apple silicon | yes |
-| Android | API 24 or newer, arm64-v8a | Android 15 emulator, release build with R8: files (WAV, M4A, MP3), pushed audio, and starting and stopping the microphone with silence. **No physical phone** |
+| Android | API 24 or newer, arm64-v8a and x86_64 | Android 15 emulator, release build with R8: files (WAV, M4A, MP3), pushed audio, and starting and stopping the microphone with silence. **No physical phone, and x86_64 not run** |
 
-Not supported: Intel simulators, 32-bit and x86 Android, the old architecture, the web.
+Not supported: Intel simulators, 32-bit Android, the old architecture, the web.
 
 ## Performance
 
@@ -212,10 +229,10 @@ It reports the median and 95th percentile, compares the first and second half of
 ## Troubleshooting
 
 - **`TurboModuleRegistry … 'TinyASR' could not be found`**: rebuild the native app; Expo Go cannot work.
-- **`E_MODEL`**: check that the path is absolute, without `file://`, and that the file is not still compressed (`.gz`).
+- **`E_MODEL`**: check that the path is right, and that the file is not still compressed (`.gz`).
 - **`E_SESSION` at once**: the model does not have this `language`.
 - **`E_PCM` with an MP3 or M4A**: pass it as `audio`, not `pcm`. Files protected by DRM cannot be read.
-- **`has no engine for …` from Gradle**: set `reactNativeArchitectures=arm64-v8a`.
+- **`has no engine for …` from Gradle**: set `reactNativeArchitectures=arm64-v8a,x86_64`.
 - **iOS linker does not find `tinyasr`**: you are building for an Intel simulator.
 - **`reason: 'overrun'`**: the phone is too slow or too busy for live recognition. Record first, then use `transcribe()`.
 

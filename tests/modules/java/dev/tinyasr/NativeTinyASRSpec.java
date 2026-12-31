@@ -17,11 +17,11 @@ abstract class NativeTinyASRSpec {
   public abstract String modelState();
   public abstract void load(double id, String model, String vad, Promise promise);
   public abstract void unload(Promise promise);
-  public abstract void transcribe(String model, String vad, String language, String path, double id, boolean decode, Promise promise);
-  public abstract void begin(double id, String model, String vad, String language, Promise promise);
+  public abstract void transcribe(String model, String vad, String language, String terms, String path, double id, boolean decode, Promise promise);
+  public abstract void begin(double id, String model, String vad, String language, String terms, Promise promise);
   public abstract void push(double id, String pcm, Promise promise);
   public abstract void finish(double id, Promise promise);
-  public abstract void listen(double id, String model, String vad, String language, Promise promise);
+  public abstract void listen(double id, String model, String vad, String language, String terms, Promise promise);
   public abstract void stopListening(double id, Promise promise);
   public abstract void cancel(double id, Promise promise);
   public void invalidate() { invalidated++; }

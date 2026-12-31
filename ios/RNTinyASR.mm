@@ -71,25 +71,27 @@ RCT_EXPORT_MODULE(TinyASR)
     return @YES;
   }];
 }
-- (void)transcribe:(NSString *)model vad:(NSString *)vad language:(NSString *)language path:(NSString *)path
-                id:(double)job decode:(BOOL)decode
+- (void)transcribe:(NSString *)model vad:(NSString *)vad language:(NSString *)language
+             terms:(NSString *)terms path:(NSString *)path id:(double)job decode:(BOOL)decode
            resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
     const auto progress = tiny::every1Percent([&](double p) {
       [self tell:job type:@"progress" progress:p duration:engine.duration() batches:"[]"];
     });
     if (!decode)
-      return text(engine.run(model.UTF8String, vad.UTF8String, language.UTF8String, path.UTF8String, progress, job));
+      return text(engine.run(model.UTF8String, vad.UTF8String, language.UTF8String, path.UTF8String, progress, job,
+                             terms.UTF8String));
     tiny::AudioDecoder audio(path.UTF8String);
-    engine.openFile(job, model.UTF8String, vad.UTF8String, language.UTF8String, audio.seconds(), progress);
+    engine.openFile(job, model.UTF8String, vad.UTF8String, language.UTF8String, audio.seconds(), progress,
+                    terms.UTF8String);
     audio.read([&](const int16_t *pcm, size_t frames, int channels) { engine.feed(pcm, frames, 16000, channels); });
     return text(engine.closeFile());
   }];
 }
-- (void)begin:(double)job model:(NSString *)model vad:(NSString *)vad language:(NSString *)language
+- (void)begin:(double)job model:(NSString *)model vad:(NSString *)vad language:(NSString *)language terms:(NSString *)terms
       resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
-    engine.begin(job, model.UTF8String, vad.UTF8String, language.UTF8String);
+    engine.begin(job, model.UTF8String, vad.UTF8String, language.UTF8String, terms.UTF8String);
     return @YES;
   }];
 }
@@ -103,7 +105,7 @@ RCT_EXPORT_MODULE(TinyASR)
 - (void)finish:(double)job resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) { return text(engine.finish(job)); }];
 }
-- (void)listen:(double)job model:(NSString *)model vad:(NSString *)vad language:(NSString *)language
+- (void)listen:(double)job model:(NSString *)model vad:(NSString *)vad language:(NSString *)language terms:(NSString *)terms
        resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
     auto &capture = engine.capture;
@@ -113,7 +115,7 @@ RCT_EXPORT_MODULE(TinyASR)
     // Made before the model loads, so that it sees the app leave the screen meanwhile.
     try {
       [TinyASRMicrophone authorize];
-      engine.begin(job, model.UTF8String, vad.UTF8String, language.UTF8String);
+      engine.begin(job, model.UTF8String, vad.UTF8String, language.UTF8String, terms.UTF8String);
       capture.begin();
       [microphone start];
       [self tell:job type:@"started" progress:0 duration:0 batches:"[]"];

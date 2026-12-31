@@ -1,4 +1,5 @@
 import {File, Paths} from 'expo-file-system';
+import {Platform} from 'react-native';
 import {
   createSession, getModelState, loadModel, release, transcribe, TinyASRError, type ErrorReason, type ModelFiles, type Word,
 } from 'rn-tinyasr';
@@ -51,12 +52,25 @@ export async function selftest({pcm, samples, ...options}: Options) {
     await wav.write(stereoWav(samples));
     const seen: number[] = [];
     let seconds = 0;
-    const words = await transcribe({...options, audio: decodeURIComponent(wav.uri.replace('file://', '')),
+    const words = await transcribe({...options, audio: wav.uri,
       onProgress: (share, duration) => { seen.push(share); seconds = duration; }});
+    if (Platform.OS === 'android') {
+      const shared = await transcribe({...options, audio: wav.contentUri});
+      check(wav.contentUri.startsWith('content://') && text(shared) === text(words), 'other words from a content URI');
+      await fails('E_PCM', transcribe({...options, audio: wav.contentUri + '.missing'}));
+      await fails('E_PCM', transcribe({...options, audio: 'content://nobody.example/1'}));
+    }
     wav.delete();
     check(text(words).toLowerCase() === expected.toLowerCase(), 'other words');
     check(seen[0] === 0 && seen.at(-1) === 1 && seen.every((p, i) => p >= (seen[i - 1] ?? 0)), 'progress ' + seen);
     check(Math.abs(seconds - samples.length / 16000) < 0.05, 'duration ' + seconds);
+  });
+  await test('terms', async () => {
+    const words = await transcribe({...options, pcm, terms: ['Ковальчук', 'Крижопіль']});
+    check(words.length > 0 && !/Ковальчук|Крижопіль/i.test(text(words)), 'other words');
+    const session = await createSession({...options, terms: ['Ковальчук']});
+    await session.push(samples);
+    check((await session.finish()).length > 0, 'no words');
   });
   await test('abort at any moment', async () => {
     for (let i = 0; i < 30; i++) {
