@@ -30,8 +30,22 @@ for t in aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do
   mkdir -p "target/$t/release"; echo library > "target/$t/release/libtinyasr.a"
 done
 S
+stub rustc <<'S'
+[ "$*" = '--print sysroot' ] && echo "$SYSROOT"
+S
+stub rust-objcopy <<'S'
+while [ $# -gt 2 ]; do shift; done
+[ "$FAIL" != objcopy ] || exit 1
+{ printf 'slim '; cat "$1"; } > "$2"
+S
+export SYSROOT="$tmp/sysroot"
+mkdir -p "$SYSROOT/lib/rustlib/host/bin"
+mv "$tmp/bin/rust-objcopy" "$SYSROOT/lib/rustlib/host/bin/"
 stub xcodebuild <<'S'
-while [ "$1" != -output ]; do shift; done
+while [ "$1" != -output ]; do
+  [ "$1" != -library ] || [ "$(cat "$2")" = 'slim library' ] || { echo "not slim: $2"; exit 1; }
+  shift
+done
 [ ! -e "$2" ] || { echo "the output exists"; exit 1; }
 mkdir "$2"
 [ "$FAIL" != xcodebuild ] || exit 1
@@ -93,7 +107,7 @@ complete() {
   holds "$models/silero_vad.onnx" 'the model silero_vad.onnx'
   holds "$models/sample.pcm" "${1:-abcdef}"
   holds "$framework/Info.plist" framework
-  holds "$repo/vendor/android/arm64-v8a/libtinyasr.a" library
+  holds "$repo/vendor/android/arm64-v8a/libtinyasr.a" 'slim library'
   [ "$(ls -A "$models" | wc -l)" -eq 3 ] || { ls -A "$models"; echo "files left behind"; return 1; }
   [ "$(ls -A "$repo/vendor" | wc -l)" -eq 4 ] || { ls -A "$repo/vendor"; echo "files left behind"; return 1; }
 }
@@ -136,6 +150,8 @@ failed_framework_keeps_the_old_one() {
   breaks xcodebuild ios
   complete
   breaks cargo all
+  complete
+  breaks objcopy all
   complete
 }
 framework_lost_halfway_comes_back() {

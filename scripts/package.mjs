@@ -37,6 +37,8 @@ for (const [folder, files] of Object.entries(libraries)) {
     if (bytes.subarray(0, 8).toString() !== '!<arch>\n') throw Error('Not a library: ' + file);
     for (const name of ['tinyasr_file_push', 'tinyasr_session_push'])
       if (!bytes.includes(name)) throw Error(file + ' lacks ' + name);
+    for (const section of ['.llvmbc', '__bitcode'])
+      if (bytes.includes(section)) throw Error(file + ' carries bitcode, which only makes it larger');
     for (const home of ['/Users/', '/home/'])
       if (bytes.includes(home)) throw Error(file + ' names a home folder');
   }
