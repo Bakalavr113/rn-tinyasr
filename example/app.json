@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "TinyASR Example",
-    "slug": "react-native-tinyasr-example",
+    "slug": "rn-tinyasr-example",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",

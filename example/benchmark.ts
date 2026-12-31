@@ -1,4 +1,4 @@
-import {createSession, loadModel, release, transcribe, type ModelFiles} from 'react-native-tinyasr';
+import {createSession, loadModel, release, transcribe, type ModelFiles} from 'rn-tinyasr';
 
 type Options = ModelFiles & {
   pcm: string; seconds: number; samples: Int16Array; language: string; runs: number; signal: AbortSignal;

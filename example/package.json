@@ -1,5 +1,5 @@
 {
-  "name": "react-native-tinyasr-example",
+  "name": "rn-tinyasr-example",
   "version": "1.0.0",
   "main": "index.ts",
   "dependencies": {
@@ -10,7 +10,7 @@
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
     "react-native": "0.88.2",
-    "react-native-tinyasr": "file:.."
+    "rn-tinyasr": "file:.."
   },
   "devDependencies": {
     "@types/react": "~19.3.0",

@@ -6,7 +6,7 @@ import {
 import {
   getModelState, loadModel, release, startListening, transcribe, TinyASRError,
   type ErrorReason, type ModelState, type Recorder, type Recording, type Word,
-} from 'react-native-tinyasr';
+} from 'rn-tinyasr';
 import {bundledModels, bundledSample, pickAudio, readSamples, save} from './files';
 import {benchmark, type Report} from './benchmark';
 import {selftest} from './selftest';

@@ -1,4 +1,4 @@
-# react-native-tinyasr
+# rn-tinyasr
 
 React Native New Architecture library for on-device speech recognition.
 Files, pushed audio and the microphone, with progress and cancellation.

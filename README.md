@@ -1,4 +1,4 @@
-# react-native-tinyasr
+# rn-tinyasr
 
 Speech recognition on the device for React Native. No server, no API key, no network at run time.
 
@@ -7,6 +7,8 @@ Speech recognition on the device for React Native. No server, no API key, no net
 - Your own audio stream, pushed from JavaScript
 - Start and end time of every word
 - iOS and Android through one API; the engine comes compiled, so you do not need Rust
+
+Not to be confused with `react-native-tinyasr` on npm, a separate project by another author on the same engine.
 
 The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). The default model knows English, Russian and Ukrainian and takes 39 MB.
 
@@ -17,7 +19,7 @@ The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). The default mo
 You need React Native 0.80 or newer with the New Architecture.
 
 ```sh
-npm install react-native-tinyasr
+npm install rn-tinyasr
 npx tinyasr-models assets/models    # downloads the pinned model and VAD, checks their SHA-256
 npx pod-install                     # iOS without Expo
 ```
@@ -35,7 +37,7 @@ Microphone only: add `NSMicrophoneUsageDescription` to `Info.plist` and `android
 ## Quick start
 
 ```ts
-import {transcribe} from 'react-native-tinyasr';
+import {transcribe} from 'rn-tinyasr';
 
 const words = await transcribe({
   model: '/absolute/path/en-ru-uk.tzf',
@@ -51,7 +53,7 @@ All paths are absolute paths on the device, without `file://`. See [Models](#mod
 ## The microphone
 
 ```ts
-import {startListening} from 'react-native-tinyasr';
+import {startListening} from 'rn-tinyasr';
 
 const recorder = await startListening({
   model, vad, language: 'uk',
@@ -69,7 +71,7 @@ The recording also ends by itself, with the words up to that point: `reason` is 
 ## Your own stream
 
 ```ts
-import {createSession} from 'react-native-tinyasr';
+import {createSession} from 'rn-tinyasr';
 
 const session = await createSession({model, vad, language: 'en', onPartial, onFinal});
 for await (const samples of source) await session.push(samples); // mono, 16 kHz, Int16Array or Float32Array
