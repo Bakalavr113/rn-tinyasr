@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (not released yet)
+## 0.2.0 (2026-12-31)
 
 - `terms`: names and rare words to expect, for files, pushed audio and the microphone.
 - Paths may be `file://` URIs, as Expo returns them. On Android `audio` may be a `content://` URI.
