@@ -1,7 +1,28 @@
-import {TurboModuleRegistry, type TurboModule} from 'react-native';
+import {TurboModuleRegistry, type CodegenTypes, type TurboModule} from 'react-native';
+
+// The private contract of index.ts and the native modules. `id` is chosen by JavaScript and names one
+// piece of work, so that a late cancel() never hits the next one.
+type NativeEvent = {
+  id: number;
+  type: string; // 'progress', 'started' or 'words'
+  progress: number; // 0 to 1
+  duration: number; // of the file, in seconds; 0: unknown
+  batches: string; // JSON, as in the promises of push() and listen()
+};
 
 export interface Spec extends TurboModule {
-  transcribe(model: string, vad: string, language: string, pcm: string): Promise<string>;
+  readonly onEvent: CodegenTypes.EventEmitter<NativeEvent>;
+  modelState(): string;
+  load(id: number, model: string, vad: string): Promise<boolean>;
   unload(): Promise<boolean>;
+  // decode: the file is WAV, M4A or MP3, not headerless PCM
+  transcribe(model: string, vad: string, language: string, path: string, id: number, decode: boolean): Promise<string>;
+  begin(id: number, model: string, vad: string, language: string): Promise<boolean>;
+  push(id: number, pcm: string): Promise<string>; // base64 of PCM16LE
+  finish(id: number): Promise<string>;
+  // Settles when the recording has ended, for whatever reason, with its last batches.
+  listen(id: number, model: string, vad: string, language: string): Promise<string>;
+  stopListening(id: number): Promise<boolean>;
+  cancel(id: number): Promise<boolean>;
 }
 export default TurboModuleRegistry.getEnforcing<Spec>('TinyASR');

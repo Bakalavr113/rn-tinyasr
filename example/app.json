@@ -8,7 +8,11 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "dev.tinyasr.example"
+      "bundleIdentifier": "dev.tinyasr.example",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Speech is recognized on this device. The recording is not stored.",
+        "UIFileSharingEnabled": true
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +22,10 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "dev.tinyasr.example"
+      "package": "dev.tinyasr.example",
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "plugins": [
       "expo-asset",
@@ -36,6 +43,7 @@
     "platforms": [
       "ios",
       "android"
-    ]
+    ],
+    "scheme": "tinyasr"
   }
 }

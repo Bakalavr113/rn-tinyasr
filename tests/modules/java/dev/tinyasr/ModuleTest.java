@@ -10,7 +10,7 @@ public class ModuleTest {
     "[[{\"type\":\"commit\",\"words\":[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":1}]}]]";
 
   static final String NO_LANGUAGE = "E_ASR | E_SESSION no such language, only: uk, no-Bokmål 🙂";
-  static final int LOAD = 1, PUSH = 2, NEXT = 3, FINISH = 4, FREE = 5;
+  static final int LOAD = 1, PUSH = 2, NEXT = 3, FINISH = 4, FREE = 5, HEAR = 6;
 
   // In fake.cpp. hold() stops the next engine call of that kind, held() waits for it, go() ends it.
   static native void hold(int point);
@@ -32,9 +32,30 @@ public class ModuleTest {
     String get() throws Exception { return value.get(8, TimeUnit.SECONDS); }
   }
   static TinyASRModule module() { return new TinyASRModule(new ReactApplicationContext()); }
-  static Result run(TinyASRModule m, String model, String language, String pcm) {
-    Result r = new Result(); m.transcribe(model, "vad", language, pcm, r); return r;
+  static int lastId = 0;
+  static Result run(TinyASRModule m, String model, String language, String path, boolean decode) {
+    Result r = new Result(); m.transcribe(model, "vad", language, path, ++lastId, decode, r); return r;
   }
+  static Result run(TinyASRModule m, String model, String language, String pcm) {
+    return run(m, model, language, pcm, false);
+  }
+  static Result load(TinyASRModule m, String model) {
+    Result r = new Result(); m.load(++lastId, model, "vad", r); return r;
+  }
+  static Result begin(TinyASRModule m, int job, String language) {
+    Result r = new Result(); m.begin(job, "model", "vad", language, r); return r;
+  }
+  static Result begin(TinyASRModule m, int job) { return begin(m, job, "uk"); }
+  static Result push(TinyASRModule m, int job, String pcm) { Result r = new Result(); m.push(job, pcm, r); return r; }
+  static Result push(TinyASRModule m, int job) { return push(m, job, "AAA="); }
+  static Result finish(TinyASRModule m, int job) { Result r = new Result(); m.finish(job, r); return r; }
+  static Result listen(TinyASRModule m, int job) {
+    Result r = new Result(); m.listen(job, "model", "vad", "uk", r); return r;
+  }
+  static Result stopListening(TinyASRModule m, int job) {
+    Result r = new Result(); m.stopListening(job, r); return r;
+  }
+  static Result cancel(TinyASRModule m, int job) { Result r = new Result(); m.cancel(job, r); return r; }
   static void waitUntilHeld() { if (!held()) throw new AssertionError("the engine was not called"); }
   static Result run(TinyASRModule m, String pcm) { return run(m, "model", "uk", pcm); }
   static Result unload(TinyASRModule m) { Result r = new Result(); m.unload(r); return r; }
@@ -108,6 +129,215 @@ public class ModuleTest {
       if (loads() != before) throw new AssertionError("a model was loaded for nobody");
     }
   }
+  static void check(boolean ok, String why) { if (!ok) throw new AssertionError(why); }
+  static void state(TinyASRModule m, String expected) { check(expected.equals(m.modelState()), expected); }
+  static String event() throws Exception {
+    String e = NativeTinyASRSpec.events.poll(8, TimeUnit.SECONDS);
+    check(e != null, "an event is missing");
+    return e;
+  }
+  static java.util.List<String> takeEvents() {
+    var all = new java.util.ArrayList<String>();
+    NativeTinyASRSpec.events.drainTo(all);
+    return all;
+  }
+  static final String PARTIAL = "[{\"offset\":0.0000,\"events\":[{\"type\":\"partial\",\"open\":" +
+    "[{\"text\":\"При\",\"start\":0,\"end\":1}],\"tail\":[]}]}]";
+  static String last(int tenths) {
+    return "[{\"offset\":0.0000,\"events\":[{\"type\":\"commit\",\"words\":[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":" +
+      tenths + "}]}]}]";
+  }
+  static String ended(String reason, int tenths) {
+    return "{\"reason\":\"" + reason + "\",\"batches\":" + last(tenths) + "}";
+  }
+
+  static void loadsAndTellsTheState() throws Exception {
+    TinyASRModule m = module();
+    state(m, "unloaded");
+    hold(LOAD);
+    Result loading = load(m, "model");
+    waitUntilHeld();
+    state(m, "loading");
+    go();
+    expect("true", loading);
+    state(m, "ready");
+    expect("E_ASR | E_MODEL bad model", load(m, "bad"));
+    state(m, "unloaded");
+    expect("true", load(m, "model"));
+    expect("true", unload(m));
+    state(m, "unloaded");
+    m.invalidate();
+    expectNoModel();
+  }
+  static void decodesFilesAndTellsTheProgress() throws Exception {
+    TinyASRModule m = module();
+    for (String path : new String[] {"long.wav", "long.pcm"}) {
+      takeEvents();
+      expect(WORDS, run(m, "model", "uk", path, path.endsWith("wav")));
+      var seen = takeEvents();
+      check(seen.size() > 50 && seen.size() <= 102, "not about a hundred steps");
+      check(seen.get(0).equals(lastId + " progress 0.0 []"), "no start");
+      check(NativeTinyASRSpec.lastDuration == 500, "another duration");
+      check(seen.get(seen.size() - 1).equals(lastId + " progress 1.0 []"), "no end");
+    }
+    expect("E_ASR | E_PCM", run(m, "model", "uk", "missing.wav", true));
+    expect("E_ASR | E_PCM", run(m, "model", "uk", "pipe", true));
+    expect(NO_LANGUAGE, run(m, "model", "de", "long.wav", true));
+    hold(PUSH);
+    Result cut = run(m, "model", "uk", "long.wav", true);
+    waitUntilHeld();
+    Result gone = cancel(m, lastId);
+    go();
+    expect("E_ASR | E_CANCELLED", cut);
+    expect("true", gone);
+    expect(WORDS, run(m, "model", "uk", "long.wav", true));
+    m.invalidate();
+    expectNoModel();
+  }
+  static void cancelsOnlyTheNamedWork() throws Exception {
+    TinyASRModule m = module();
+    expect("true", cancel(m, 1000000)); // before there is an engine
+    Result early = new Result();
+    m.load(1000000, "model", "vad", early);
+    expect("E_ASR | E_CANCELLED", early);
+    for (int point : new int[] {LOAD, PUSH, NEXT, FINISH}) {
+      hold(point);
+      Result work = run(m, "long.pcm");
+      waitUntilHeld();
+      cancel(m, lastId - 1);
+      check(work.settled.get() == 0, "settled during an engine call");
+      Result gone = cancel(m, lastId);
+      go();
+      expect("E_ASR | E_CANCELLED", work);
+      expect("true", gone);
+      state(m, "ready"); // the model stays
+    }
+    int before = loads();
+    Result work = run(m, "short.pcm");
+    Result other = cancel(m, lastId - 1);
+    expect(WORDS, work);
+    expect("true", other);
+    check(loads() == before, "the model was loaded again");
+    m.invalidate();
+    expect("true", cancel(m, 1));
+    expectNoModel();
+  }
+  static void keepsASessionToItself() throws Exception {
+    TinyASRModule m = module();
+    expect(NO_LANGUAGE, begin(m, 500, "de"));
+    expect("true", begin(m, 501));
+    expect(PARTIAL, push(m, 501));
+    expect("[]", push(m, 501));
+    expect("E_BUSY | Busy", run(m, "short.pcm"));
+    expect("E_BUSY | Busy", unload(m));
+    expect("E_BUSY | Busy", load(m, "model"));
+    expect("E_BUSY | Busy", begin(m, 502));
+    expect("E_BUSY | Busy", push(m, 502));
+    expect("true", cancel(m, 502));
+    expect("true", stopListening(m, 502));
+    expect(last(0), finish(m, 501));
+    expect("E_ASR | E_SESSION", push(m, 501));
+    expect(WORDS, run(m, "short.pcm"));
+    expect("true", begin(m, 503));
+    expect("true", cancel(m, 503)); // between two calls
+    expect(WORDS, run(m, "short.pcm"));
+    expect("true", begin(m, 504));
+    expect("E_ASR | E_PCM", push(m, 504, "?")); // a failure ends the session
+    expect(WORDS, run(m, "short.pcm"));
+    expect("true", begin(m, 505));
+    hold(HEAR);
+    Result cut = push(m, 505);
+    waitUntilHeld();
+    Result gone = cancel(m, 505);
+    go();
+    cut.get();
+    expect("true", gone);
+    expect("E_ASR | E_CANCELLED", push(m, 505));
+    expect("true", begin(m, 506));
+    m.invalidate();
+    expect("E_ASR | E_CANCELLED", finish(m, 506));
+    expectNoModel();
+  }
+  static int job = 600;
+  static Result start(TinyASRModule m) throws Exception {
+    takeEvents();
+    Result r = listen(m, ++job);
+    check(event().equals(job + " started 0.0 []"), "not started");
+    check(Microphone.open == 1, "no microphone");
+    return r;
+  }
+  static void listens() throws Exception {
+    TinyASRModule m = module();
+    short[] tenth = new short[1600];
+    // It must see the app leave the screen while the model loads, but record only afterwards.
+    takeEvents();
+    hold(LOAD);
+    Result r = listen(m, ++job);
+    waitUntilHeld();
+    check(Microphone.prepared == 1 && Microphone.open == 0, "not prepared, or already recording");
+    go();
+    check(event().equals(job + " started 0.0 []"), "not started");
+    expect("true", cancel(m, job));
+    expect("E_ASR | E_CANCELLED", r);
+    r = start(m);
+    Microphone.speaker.samples(tenth, 1600);
+    check(event().equals(job + " words 0.0 " + PARTIAL), "no words");
+    expect("E_BUSY | Busy", run(m, "short.pcm"));
+    expect("true", stopListening(m, job - 1));
+    Microphone.speaker.samples(tenth, 1600);
+    Microphone.speaker.samples(tenth, 800); // the rest is recognized too
+    expect("true", stopListening(m, job));
+    Microphone.speaker.samples(tenth, 1600);
+    expect(ended("stopped", 2), r);
+    check(Microphone.open == 0, "the microphone stayed on");
+    expect(WORDS, run(m, "short.pcm"));
+    for (boolean background : new boolean[] {false, true}) {
+      r = start(m);
+      Microphone.speaker.samples(tenth, 1600);
+      Microphone.speaker.ended(background);
+      expect(ended(background ? "background" : "interrupted", 1), r);
+    }
+    r = start(m);
+    hold(HEAR);
+    Microphone.speaker.samples(tenth, 1600);
+    waitUntilHeld();
+    for (int i = 0; i < 100; ++i) Microphone.speaker.samples(tenth, 1600);
+    go();
+    expect(ended("overrun", 81), r); // what was held and the 8 s behind it
+    // The microphone is off before the rest is recognized.
+    r = start(m);
+    hold(HEAR);
+    Microphone.speaker.samples(tenth, 1600);
+    waitUntilHeld();
+    for (int i = 0; i < 10; ++i) Microphone.speaker.samples(tenth, 1600);
+    expect("true", stopListening(m, job));
+    go();
+    expect(ended("stopped", 11), r);
+    check(Microphone.pushesAtClose < pushes(), "the microphone was on while the rest was recognized");
+    r = start(m);
+    expect("true", cancel(m, job));
+    expect("E_ASR | E_CANCELLED", r);
+    check(Microphone.open == 0, "the microphone stayed on");
+    Microphone.refuse = "E_PERMISSION";
+    expect("E_ASR | E_PERMISSION", listen(m, ++job));
+    Microphone.refuse = null;
+    Microphone.broken = true;
+    expect("E_ASR | E_MICROPHONE", listen(m, ++job));
+    Microphone.broken = false;
+    check(Microphone.prepared == 0, "a microphone was not closed");
+    expect(WORDS, run(m, "short.pcm"));
+    // More updates than the table of local references holds: -Xcheck:jni would complain.
+    r = start(m);
+    for (int i = 0; i < 2000; ++i) { Microphone.speaker.samples(tenth, 1600); if (i % 50 == 0) Thread.sleep(1); }
+    expect("true", stopListening(m, job));
+    r.get();
+    r = start(m);
+    m.invalidate();
+    expect("E_ASR | E_CANCELLED", r);
+    check(Microphone.open == 0, "the microphone stayed on");
+    check(takeEvents().isEmpty(), "an event after invalidate()");
+    expectNoModel();
+  }
   static void cases() throws Exception {
     TinyASRModule m = module();
     expect(WORDS, run(m, "short.pcm"));
@@ -154,6 +384,11 @@ public class ModuleTest {
     reloadsWhileTheEngineRuns();
     reloadsWhileAModelIsFreed();
     reloadsBeforeTheWorkStarts();
+    loadsAndTellsTheState();
+    decodesFilesAndTellsTheProgress();
+    cancelsOnlyTheNamedWork();
+    keepsASessionToItself();
+    listens();
 
     // The worker thread cannot start: the promise settles and the next call works.
     TinyASRModule starved = module();
@@ -170,8 +405,9 @@ public class ModuleTest {
 
     for (int i = 0; i < 100; i++) {
       TinyASRModule quick = module();
-      Result a = run(quick, "bad", "uk", "short.pcm"), b = unload(quick);
+      Result a = run(quick, "bad", "uk", "short.pcm"), b = i % 2 == 1 ? unload(quick) : begin(quick, 9000 + i);
       if (i % 3 == 0) Thread.sleep(1);
+      if (i % 5 == 0) cancel(quick, 9000 + i);
       quick.invalidate();
       a.get(); b.get();
       if (a.settled.get() != 1 || b.settled.get() != 1) throw new AssertionError("reload " + i);

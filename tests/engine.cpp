@@ -1,19 +1,22 @@
 // Deterministic tests of cpp/Engine.hpp against a fake TinyASR C API.
 #include "Engine.hpp"
+#include "session-fake.hpp"
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <new>
+#include <thread>
 #include <vector>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-static size_t largest = 0;  // the largest allocation since it was set to 0
+static std::atomic<size_t> largest{0};  // the largest allocation since it was set to 0
 void* operator new(size_t n) {
-  largest = std::max(largest, n);
+  if (n > largest) largest = n;
   if (void* p = std::malloc(n)) return p;
   throw std::bad_alloc();
 }
@@ -42,7 +45,12 @@ tinyasr_models* tinyasr_load_file(const char* asr, const char* vad, char* err, s
   ++fake.loads;
   return new tinyasr_models;
 }
-void tinyasr_free(tinyasr_models* m) { assert(fake.files == 0); ++fake.frees; delete m; }
+void tinyasr_free(tinyasr_models* m) {
+  assert(fake.files == 0);
+  assert(fakeSession.active == 0);
+  ++fake.frees;
+  delete m;
+}
 void tinyasr_set_threads(tinyasr_models* m, uint32_t n) { assert(m && fake.files == 0); fake.threads = n; }
 tinyasr_file* tinyasr_file_new(const tinyasr_models* m, const char* lang, uint32_t beam, char* err, size_t n) {
   assert(m && beam == 1);
@@ -310,6 +318,268 @@ static void returnsTheOutputWithoutACopy() {
   assert(largest < 4096);
 }
 
+static const std::string kEmpty = R"([{"type":"partial","open":[],"tail":[]}])";
+static const std::string kPartial = R"([{"type":"partial","open":[{"text":"a"}],"tail":[]}])";
+static std::string batchAt(const char* offset, const std::string& events) {
+  return std::string("{\"offset\":") + offset + ",\"events\":" + events + "}";
+}
+static void begin(tiny::Engine& e, int id) {
+  fake = {};
+  fakeSession = {};
+  e.begin(id, "a", "vad", "uk");
+}
+static void feedsLiveAudioAndOwnsTheSession() {
+  tiny::Engine e;
+  begin(e, 7);
+  assert(fakeSession.active == 1 && e.live() == 7);
+  const int16_t pcm[] = {16384, -32768};
+  e.push(7, pcm, 2);
+  assert((fakeSession.heard == std::vector<float>{0.5f, -1.f}));
+  fails("E_PCM", [&] { e.push(7, pcm, 0); });
+  fails("E_SESSION", [&] { e.push(8, pcm, 2); });
+  fails("E_SESSION", [&] { e.finish(8); });
+  fails("E_BUSY", [&] { e.begin(8, "a", "vad", "uk"); });
+  fails("E_BUSY", [&] { run(e); });
+  assert(e.live() == 7);
+  assert(e.finish(7) == "[" + batchAt("0.0000", kPiece) + "]");
+  assert(fakeSession.active == 0);
+  assert(e.live() == 0);
+  fails("E_SESSION", [&] { e.push(7, pcm, 2); });
+  e.begin(9, "a", "vad", "uk");
+  e.discard();
+  assert(fakeSession.active == 0);
+  assert(e.live() == 0);
+  assert(fake.loads == 1);
+  for (const char* language : {"", "uk,en"})
+    fails("E_SESSION expected one language", [&] { e.begin(10, "a", "vad", language); });
+  e.release();
+  { tiny::Engine dropped; dropped.begin(1, "a", "vad", "uk"); }  // frees the session before its model
+  assert(fakeSession.active == 0);
+}
+static void reportsBatchesWithoutNoise() {
+  tiny::Engine e;
+  begin(e, 1);
+  const std::vector<int16_t> pcm(40000);
+  int call = 0;
+  fakeSession.push = [&](size_t) { return ++call == 1 ? kEmpty : call == 2 ? kPartial : kEmpty; };
+  // Three pushes of a second at most: the empty start is no news, the withdrawn words are.
+  assert(e.push(1, pcm.data(), pcm.size()) ==
+         "[" + batchAt("0.0000", kPartial) + "," + batchAt("0.0000", kEmpty) + "]");
+  assert(call == 3);
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  assert(e.push(1, pcm.data(), 1) == "[]");
+  fakeSession.push = [](size_t) { return std::string(1024 * 1024 + 1, ' '); };
+  fails("E_OUTPUT_LIMIT", [&] { e.push(1, pcm.data(), 1); });
+}
+static void replacesAQuietSession() {
+  tiny::Engine e;
+  begin(e, 1);
+  std::vector<int16_t> second(16000);
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  for (int i = 0; i < 29; ++i) e.push(1, second.data(), second.size());
+  assert(fakeSession.created == 1);
+  second.back() = 16384;
+  e.push(1, second.data(), second.size());
+  // The new session has heard the last two seconds, so a word that was just beginning is not lost.
+  assert(fakeSession.created == 2 && fakeSession.active == 1 && fakeSession.finishes == 0);
+  assert(fakeSession.heard.size() == 32000 && fakeSession.heard.back() == 0.5f);
+  fakeSession.push = [](size_t) { return kPiece; };
+  assert(e.push(1, second.data(), 100) == "[" + batchAt("28.0000", kPiece) + "]");
+  // An hour of silence keeps two seconds.
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  size_t most = 0;
+  for (int i = 0; i < 3600; ++i) { e.push(1, second.data(), 16000); most = std::max(most, fakeSession.heard.size()); }
+  assert(most <= 32 * 16000);
+  assert(fakeSession.active == 1);
+}
+static void finishesWordsThatStoppedChanging() {
+  tiny::Engine e;
+  begin(e, 1);
+  const std::vector<int16_t> second(16000);
+  fakeSession.push = [](size_t) { return kPartial; };
+  e.push(1, second.data(), second.size());
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  std::string all;
+  for (int i = 0; i < 30; ++i) all += e.push(1, second.data(), second.size());
+  assert(all.find(batchAt("0.0000", kPiece)) != std::string::npos);
+  assert(fakeSession.finishes == 1 && fakeSession.created == 2);
+  assert(fakeSession.heard.empty());  // nothing is heard twice once it has become words
+  fakeSession.push = [](size_t) { return kPiece; };
+  assert(e.push(1, second.data(), 1) == "[" + batchAt("31.0000", kPiece) + "]");
+}
+static void cancelsOnlyTheNamedWork() {
+  tiny::Engine e;
+  begin(e, 5);
+  const int16_t pcm[] = {1};
+  e.cancel(4);
+  e.push(5, pcm, 1);
+  e.cancel(5);
+  fails("E_CANCELLED", [&] { e.push(5, pcm, 1); });
+  fails("E_CANCELLED", [&] { e.finish(5); });
+  e.discard();
+  write(std::string(10 * 32000, '\0'));
+  const int pushes = fake.pushes;
+  fails("E_CANCELLED", [&] {
+    e.run("a", "vad", "uk", "test.pcm", [&](double p) { if (p > 0) e.cancel(6); return true; }, 6);
+  });
+  assert(fake.pushes == pushes + 1);
+  fake.ready = 0;
+  e.cancel(7);  // before it starts: nothing is loaded
+  const int loads = fake.loads;
+  fails("E_CANCELLED", [&] { e.load(7, "b", "vad"); });
+  assert(fake.loads == loads);
+  e.load(8, "b", "vad");
+  assert(fake.loads == loads + 1);
+  // A late cancel of older work does not undo this one.
+  e.release();
+  begin(e, 9);
+  e.cancel(9);
+  for (int old = 1; old < 9; ++old) e.cancel(old);
+  fails("E_CANCELLED", [&] { e.push(9, pcm, 1); });
+}
+static void tellsTheStateOfTheModel() {
+  fake = {};
+  tiny::Engine e;
+  const auto is = [&](const char* s) { return std::string(e.state()) == s; };
+  assert(is("unloaded"));
+  e.load(1, "a", "vad");
+  assert(is("ready"));
+  fake.failLoad = true;
+  fails("E_MODEL bad model", [&] { e.load(2, "b", "vad"); });
+  assert(is("unloaded"));
+  fake.failLoad = false;
+  e.load(3, "a", "vad");
+  e.release();
+  assert(is("unloaded"));
+}
+static void listensUntilTheEnd() {
+  tiny::Engine e;
+  begin(e, 1);
+  fakeSession.push = [](size_t) { return kPartial; };
+  e.capture.begin();
+  // Uneven blocks go around the ring several times; every sample arrives once and in order.
+  constexpr int total = 400000;
+  std::thread microphone([&] {
+    std::vector<int16_t> block;
+    for (int at = 0; at < total;) {
+      block.clear();
+      for (int n = 1 + at % 4801; n && at < total; --n) block.push_back(int16_t(at++ % 30000));
+      while (fakeSession.count + 60000 < at) std::this_thread::yield();  // not faster than the ring allows
+      e.capture.push(block.data(), block.size());
+    }
+    e.capture.close("stopped");
+    e.capture.close("interrupted");  // the first reason counts
+  });
+  int news = 0;
+  const auto end = e.listen(1, [&](const std::string& batches) {
+    ++news;
+    assert(batches == "[" + batchAt("0.0000", kPartial) + "]");
+  });
+  microphone.join();
+  assert(end == R"({"reason":"stopped","batches":[)" + batchAt("0.0000", kPiece) + "]}");
+  assert(news > 0);
+  assert(fakeSession.heard.size() == total);
+  for (int i = 0; i < total; ++i) assert(fakeSession.heard[i] == (i % 30000) / 32768.f);
+  assert(e.live() == 0);
+
+  // cancel() and stop() end the wait for audio.
+  for (bool stop : {false, true}) {
+    const int id = 2 + stop;
+    e.begin(id, "a", "vad", "uk");
+    e.capture.begin();
+    std::thread other([&] { stop ? e.stop() : e.cancel(id); });
+    fails("E_CANCELLED", [&] { e.listen(id, [](const std::string&) {}); });
+    other.join();
+    e.discard();
+  }
+}
+static void endsARecordingThatOverflows() {
+  tiny::Engine e;
+  begin(e, 1);
+  e.capture.begin();
+  const std::vector<int16_t> second(16000, 1);
+  for (int i = 0; i < 12; ++i) e.capture.push(second.data(), second.size());
+  int heardAtTheEnd = -1;
+  const auto end = e.listen(1, [](const std::string&) {}, [&] {
+    assert(heardAtTheEnd == -1);  // once
+    heardAtTheEnd = fakeSession.count;
+  });
+  assert(heardAtTheEnd == 0);  // the microphone is told before the rest is recognized
+  assert(end.find(R"({"reason":"overrun")") == 0);
+  assert(fakeSession.heard.size() == tiny::CaptureBuffer::capacity);  // what came before the gap is recognized
+}
+static void decodesBase64() {
+  using V = std::vector<int16_t>;
+  assert(tiny::fromBase64("AIA=") == V{-32768});
+  assert((tiny::fromBase64("AQD//w==") == V{1, -1}));
+  assert((tiny::fromBase64("AQD//wIA") == V{1, -1, 2}));
+  for (const char* bad : {"", "AIA", "AA==", "A*A=", "====", "AI\xFF="}) fails("E_PCM", [&] { tiny::fromBase64(bad); });
+}
+static std::vector<int16_t> tone(double hz, int rate, int channels = 1) {
+  std::vector<int16_t> out;
+  for (int i = 0; i < rate; ++i)
+    for (int c = 0; c < channels; ++c) out.push_back(int16_t(std::lrint(c ? 0 : 16000 * std::sin(2 * M_PI * hz * i / rate))));
+  return out;
+}
+static void resamplesFilesInBlocksOfAnySize() {
+  const auto pcm = tone(440, 44100, 2);
+  std::vector<float> first;
+  for (size_t block : {size_t(44100), size_t(1024), size_t(7)}) {
+    fake = {};
+    tiny::Engine e;
+    double last = 0;
+    e.openFile(1, "a", "vad", "uk", 1, [&](double p) { last = p; return true; });
+    for (size_t at = 0; at < 44100; at += block)
+      e.feed(pcm.data() + 2 * at, std::min(block, 44100 - at), 44100, 2);
+    e.closeFile();
+    assert(fake.heard.size() == 16000 && last == 1);
+    if (first.empty()) first = fake.heard;
+    assert(fake.heard == first);
+  }
+  // The format may change on the way, and the length may be unknown.
+  fake = {};
+  tiny::Engine e;
+  double last = 0;
+  e.openFile(2, "a", "vad", "uk", 0, [&](double p) { last = p; return true; });
+  e.feed(pcm.data(), 22050, 44100, 2);
+  e.feed(pcm.data(), 8000, 16000, 2);
+  e.feed(pcm.data(), 8000);
+  e.closeFile();
+  assert(fake.heard.size() == 24000 && last == 1);
+  fails("E_PCM", [&] { e.openFile(3, "a", "vad", "uk", 1); try { e.closeFile(); } catch (...) { e.discard(); throw; } });
+  fails("E_PCM", [&] { e.openFile(3, "a", "vad", "uk", 1); try { e.feed(pcm.data(), 1, 4000, 1); } catch (...) { e.discard(); throw; } });
+  run(e);
+}
+// The level of a tone after resampling, in dB of its own level, without the edges.
+static double level(double hz, int rate) {
+  const auto pcm = tone(hz, rate);
+  tiny::Resampler r(rate, 1);
+  std::vector<int16_t> out;
+  r.add(pcm.data(), pcm.size(), out);
+  r.finish(out);
+  assert(out.size() == 16000);
+  double sum = 0;
+  for (int i = 1000; i < 15000; ++i) sum += double(out[i]) * out[i];
+  return 20 * std::log10(std::sqrt(sum / 14000) / (16000 / std::sqrt(2)) + 1e-9);
+}
+static void resamplesWithoutAliasing() {
+  for (int rate : {8000, 11025, 22050, 32000, 44100, 48000, 96000, 192000}) {
+    for (double hz : {100., 1000., 3000.}) assert(std::abs(level(hz, rate)) < 0.1);
+    for (double hz : {9000., 10000., 15000., 20000.}) if (hz < rate / 2) assert(level(hz, rate) < -60);
+  }
+  assert(std::abs(level(6500, 44100)) < 0.1);
+}
+static void reportsAboutAHundredSteps() {
+  fake = {};
+  tiny::Engine e;
+  std::vector<double> seen;
+  run(e, 1000 * 32000, "a", "vad", tiny::every1Percent([&](double p) { seen.push_back(p); }));
+  assert(seen.size() > 50);
+  assert(seen.size() <= 102);
+  assert(seen.front() == 0);
+  assert(seen.back() == 1);
+}
+
 int main() {
   neverWaitsForAPipe();
   acceptsRegularFilesOnly();
@@ -327,5 +597,17 @@ int main() {
   rejectsARecordingThatShrinksWhileRead();
   reportsFailuresAndRecovers();
   std::remove("test.pcm");
+  feedsLiveAudioAndOwnsTheSession();
+  reportsBatchesWithoutNoise();
+  replacesAQuietSession();
+  finishesWordsThatStoppedChanging();
+  cancelsOnlyTheNamedWork();
+  tellsTheStateOfTheModel();
+  listensUntilTheEnd();
+  endsARecordingThatOverflows();
+  decodesBase64();
+  resamplesFilesInBlocksOfAnySize();
+  resamplesWithoutAliasing();
+  reportsAboutAHundredSteps();
   std::puts("engine: all cases ran");
 }

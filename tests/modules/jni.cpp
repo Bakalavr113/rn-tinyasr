@@ -1,3 +1,4 @@
+#include "../session-fake.hpp"
 // android/bridge.cpp with a stand-in for Java: a C++ exception that leaves a native method
 // ends the app, so every allocation of a call fails here once.
 #include <jni.h>
@@ -42,7 +43,9 @@ const char* tinyasr_file_next(tinyasr_file*) { return nullptr; }
 float tinyasr_file_position(const tinyasr_file*) { return 0; }
 
 // Java: an array is a C string, and an exception is pending or not.
-static bool pending = false, noClass = false, throwFails = false, noArray = false;
+static bool pending = false, noClass = false, throwFails = false, noArray = false, noMethod = false,
+  callFails = false;
+static int called = 0;
 static int thrown = 0;
 static char message[4096];
 static void callable() { check(!pending, "a JNI call with an exception pending"); }
@@ -75,16 +78,34 @@ static jbyteArray JNICALL newArray(JNIEnv*, jsize) {
   if (noArray) { pending = true; return nullptr; }
   return reinterpret_cast<jbyteArray>(1);
 }
+static jclass JNICALL objectClass(JNIEnv*, jobject o) { callable(); check(o, "no module"); return reinterpret_cast<jclass>(1); }
+static jmethodID JNICALL methodId(JNIEnv*, jclass, const char*, const char*) {
+  callable();
+  if (noMethod) { pending = true; return nullptr; }
+  return reinterpret_cast<jmethodID>(1);
+}
+static void JNICALL deleteRef(JNIEnv*, jobject) {}
+// Any call of Java may fail: with Java's own exception, which the native method must leave as it is.
+static void JNICALL callVoid(JNIEnv*, jobject, jmethodID, va_list) {
+  callable();
+  ++called;
+  if (callFails) pending = true;
+}
 static void JNICALL setRegion(JNIEnv*, jbyteArray, jsize, jsize, const jbyte*) { callable(); }
 
 extern "C" {
 jlong Java_dev_tinyasr_TinyASRModule_createEngine(JNIEnv*, jclass);
 void Java_dev_tinyasr_TinyASRModule_stopEngine(JNIEnv*, jclass, jlong);
 void Java_dev_tinyasr_TinyASRModule_destroyEngine(JNIEnv*, jclass, jlong);
-jbyteArray Java_dev_tinyasr_TinyASRModule_decode(JNIEnv*, jclass, jlong, jbyteArray, jbyteArray, jbyteArray, jbyteArray);
+void Java_dev_tinyasr_TinyASRModule_begin(JNIEnv*, jclass, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jboolean);
+jbyteArray Java_dev_tinyasr_TinyASRModule_push(JNIEnv*, jclass, jlong, jint, jbyteArray);
+void Java_dev_tinyasr_TinyASRModule_endCapture(JNIEnv*, jclass, jlong, jint, jboolean, jboolean);
+jbyteArray Java_dev_tinyasr_TinyASRModule_listen(JNIEnv*, jobject, jlong, jint);
+jbyteArray Java_dev_tinyasr_TinyASRModule_decode(JNIEnv*, jobject, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jbyteArray);
 }
 
 static JNIEnv env;
+static const jobject module = reinterpret_cast<jobject>(1);
 static jbyteArray java(const char* s) { return reinterpret_cast<jbyteArray>(const_cast<char*>(s)); }
 // A new engine decodes once with this many allocations.
 static bool decode(int allocations) {
@@ -97,7 +118,7 @@ static bool decode(int allocations) {
   bool escaped = false;
   jbyteArray out = nullptr;
   try {
-    out = Java_dev_tinyasr_TinyASRModule_decode(&env, nullptr, engine, java("/a model with quite a long path"),
+    out = Java_dev_tinyasr_TinyASRModule_decode(&env, module, engine, 1, java("/a model with quite a long path"),
       java("/a vad with quite a long path"), java("uk"), java("short.pcm"));
   } catch (...) { escaped = true; }
   allowed = -1;
@@ -105,6 +126,30 @@ static bool decode(int allocations) {
   check(pending == !out, "no result and no exception, or both");
   Java_dev_tinyasr_TinyASRModule_stopEngine(&env, nullptr, engine);
   Java_dev_tinyasr_TinyASRModule_destroyEngine(&env, nullptr, engine);
+  return out;
+}
+// A session hears one push, then a recording ends, with this many allocations.
+static bool live(int allocations) {
+  const auto engine = Java_dev_tinyasr_TinyASRModule_createEngine(&env, nullptr);
+  pending = false;
+  thrown = 0;
+  allowed = allocations;
+  bool escaped = false;
+  jbyteArray out = nullptr;
+  try {
+    Java_dev_tinyasr_TinyASRModule_begin(&env, nullptr, engine, 1, java("/a model with quite a long path"),
+      java("/a vad with quite a long path"), java("uk"), true);
+    if (!pending) Java_dev_tinyasr_TinyASRModule_push(&env, nullptr, engine, 1, java("AAA="));
+    if (!pending) {
+      Java_dev_tinyasr_TinyASRModule_endCapture(&env, nullptr, engine, 1, true, false);
+      out = Java_dev_tinyasr_TinyASRModule_listen(&env, module, engine, 1);
+    }
+  } catch (...) { escaped = true; }
+  allowed = -1;
+  check(!escaped, "a C++ exception left a method of a session");
+  check(pending == !out, "no result and no exception, or both");
+  Java_dev_tinyasr_TinyASRModule_destroyEngine(&env, nullptr, engine);
+  check(!fakeSession.active, "a session was left");
   return out;
 }
 static void raises(const std::string& from, const std::string& expected) {
@@ -125,6 +170,10 @@ int main() {
   table.GetByteArrayRegion = getRegion;
   table.NewByteArray = newArray;
   table.SetByteArrayRegion = setRegion;
+  table.GetObjectClass = objectClass;
+  table.GetMethodID = methodId;
+  table.DeleteLocalRef = deleteRef;
+  table.CallVoidMethodV = callVoid;
   env.functions = &table;
 
   // Any allocation may fail, with a result and with a failure to report.
@@ -132,6 +181,10 @@ int main() {
   int n = 0;
   while (!decode(n)) check(thrown == 1 && ++n < 100, "a failed allocation was not reported");
   check(n > 3, "allocations did not fail");
+  check(live(-1), "no result");
+  n = 0;
+  while (!live(n)) check(thrown == 1 && ++n < 200, "a failed allocation of a session was not reported");
+  check(n > 5, "allocations of a session did not fail");
   const std::string longReason = "a reason that is too long for a string without an allocation";
   reason = longReason.c_str();
   n = 0;
@@ -150,6 +203,13 @@ int main() {
   noArray = true;
   check(!decode(-1) && !thrown, "raised over a pending exception");
   noArray = false;
+  noMethod = true;
+  called = 0;
+  check(!decode(-1) && !thrown && !called, "called a missing method");
+  noMethod = false;
+  callFails = true;
+  check(!decode(-1) && !thrown && called == 1, "went on after Java failed");
+  callFails = false;
 
   pending = false;
   thrown = 0;

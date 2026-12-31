@@ -48,13 +48,18 @@ if ! checksums; then
   checksums
 fi
 
+# The archives are published: they must not name the folders of this computer.
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
 build() { (cd "$engine" && cargo "$@" --release --features c-api); }
+# What scripts/package.mjs compares: the commit and the hashes of the libraries built from it.
+note() { (cd "$1" && hashes=$(shasum -a 256 $2) && printf 'commit %s\n%s\n' "$commit" "$hashes" > BUILT_FROM); }
 if [ "$platform" != ios ]; then
   rustup target add aarch64-linux-android
   build ndk -t arm64-v8a -P 24 build
   mkdir -p "$vendor/android/arm64-v8a"
   cp "$engine/target/aarch64-linux-android/release/libtinyasr.a" "$new_vendor/"
   mv "$new_vendor/libtinyasr.a" "$vendor/android/arm64-v8a/"
+  note "$vendor/android" arm64-v8a/libtinyasr.a
 fi
 if [ "$platform" != android ]; then
   rustup target add aarch64-apple-ios aarch64-apple-ios-sim
@@ -65,6 +70,7 @@ if [ "$platform" != android ]; then
     -library "$engine/target/aarch64-apple-ios/release/libtinyasr.a" \
     -library "$engine/target/aarch64-apple-ios-sim/release/libtinyasr.a" \
     -output "$new_vendor/TinyASR.xcframework"
+  note "$new_vendor/TinyASR.xcframework" "$(cd "$new_vendor/TinyASR.xcframework" && find * -type f | sort)"
   if [ -e "$framework" ]; then mv "$framework" "$new_vendor/old"; fi
   mv "$new_vendor/TinyASR.xcframework" "$framework"
 fi

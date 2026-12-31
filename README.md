@@ -1,55 +1,228 @@
 # react-native-tinyasr
 
-Private architecture prototype for React Native New Architecture. No published package, bundled weights or compiled Rust libraries. Install it as a local path dependency.
+Speech recognition on the device for React Native. No server, no API key, no network at run time.
 
-## Native setup
+- Files: WAV, M4A, MP3 or raw PCM, with progress and cancel
+- The microphone, with partial and final words
+- Your own audio stream, pushed from JavaScript
+- Start and end time of every word
+- iOS and Android through one API; the engine comes compiled, so you do not need Rust
 
-Build [TinyASR](https://github.com/dkaraush/tinyasr) API 10 with the c-api feature and std. The pinned revision is in vendor/ENGINE_VERSION; build binaries from exactly that commit. Check distribution terms for engine and models before publishing.
+The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). The default model knows English, Russian and Ukrainian and takes 39 MB.
 
-- vendor/include/tinyasr.h is committed and comes from the pinned revision. Do not edit it.
-- Android needs vendor/android/<ABI>/libtinyasr.a for each enabled ABI. Start with arm64-v8a and set `reactNativeArchitectures=arm64-v8a` in the app's gradle.properties, otherwise the build looks for the engine of every ABI. Example from the engine checkout with cargo-ndk and the Android NDK installed, run `cargo ndk -t arm64-v8a -P 24 build --release --features c-api`. Copy target/aarch64-linux-android/release/libtinyasr.a.
-- iOS needs vendor/TinyASR.xcframework. Build with `cargo build --release --features c-api --target aarch64-apple-ios` and repeat for aarch64-apple-ios-sim. Use `xcodebuild -create-xcframework -library target/aarch64-apple-ios/release/libtinyasr.a -library target/aarch64-apple-ios-sim/release/libtinyasr.a -output TinyASR.xcframework`.
-- Install locally in a New Architecture app, run pod install and rebuild. Expo requires a custom native build. Verify autolinking and ABI support before release.
+> **Status: 0.1.0, first release.** Files and pushed audio are tested on an iPhone 14 Pro and a simulator. The microphone has not been tried on a real device yet. The Android code is complete but this version has not been built with Gradle or run on an Android device. See [Platforms](#platforms).
 
-A runnable app with a script for all of these steps is in [example/](example/README.md).
+## Installation
 
-## Usage
+You need React Native 0.80 or newer with the New Architecture.
 
-Supply trusted absolute file paths for an uncompressed .tzf supporting uk, Silero VAD ONNX and headerless signed PCM16LE, mono 16 kHz. Convert with `ffmpeg -i voice.m4a -ac 1 -ar 16000 -f s16le voice.pcm`. Format cannot be inferred from raw bytes.
-
-```ts
-import {transcribe, release} from 'react-native-tinyasr';
-const words = await transcribe({model, vad, language: 'uk', pcm});
-// Reuse the same paths for subsequent calls. Release when idle.
-await release();
+```sh
+npm install react-native-tinyasr
+npx tinyasr-models assets/models    # downloads the pinned model and VAD, checks their SHA-256
+npx pod-install                     # iOS without Expo
 ```
 
-The files must be complete before the call and must not change until it settles. The recording is read while it is transcribed, at the length it had at the start: a file that gets shorter fails with `E_READ`, audio added later is ignored, and bytes changed in between are not noticed. All three paths must lead to regular files (symbolic links are followed). A pipe, device or folder is refused with `E_PCM` or `E_MODEL` instead of being waited for. A model file replaced by a pipe during the call is not caught.
+Rebuild the app afterwards. The library has native code, so it does not run in Expo Go.
 
-The VAD file is read into memory whole before its format is checked, so it may take at most 16 MiB; the Silero file takes about 2 MiB. A larger file, or one of another format, fails with `E_MODEL`.
+The package holds arm64 libraries only. For Android, build only that architecture, in `android/gradle.properties`:
 
-`language` is one code of the model, such as `uk`, `uz-Cyrl` or `no-Bokmål` (with å as one character, U+00E5). A plain `no` picks the first Norwegian variant of the model.
+```properties
+reactNativeArchitectures=arm64-v8a
+```
 
-Failures of the engine reject with the code `E_ASR`; the message starts with the reason, such as `E_PCM`, and is the same on both platforms.
+Microphone only: add `NSMicrophoneUsageDescription` to `Info.plist` and `android.permission.RECORD_AUDIO` to `AndroidManifest.xml`. The library does not add them for you, because an app that only reads files needs neither.
 
-## Device budget and verification
+## Quick start
 
-A per-module serial worker owns one C++ engine. Reject concurrent calls with E_BUSY. Replace models by path, release before overwriting files. Recordings are read in one-second chunks, so length is limited only by the JSON of the words, 1 MiB (1,048,576 bytes of UTF-8). A word takes about 50 to 60 bytes, so that is an estimated two hours of continuous speech, less in scripts with longer encodings. Over the limit the call rejects with `E_ASR` and the message `E_OUTPUT_LIMIT`, and the words recognized so far are lost: split longer recordings. The C++ engine reports progress and can cancel after the piece being decoded; neither is exposed to JavaScript yet. Reloading the app stops running work and frees the model, but not at once: the engine call in progress, loading a model included, ends first. Until then the promise is open and the old model stays in memory, next to the one a new module may load. With the example model, one engine peaked at about 80 MiB and two at about 137 MiB on a Mac; phones have not been measured. JS receives one JSON payload and returns the words. Profile JSON parsing before adding longer recordings. No microphone capture, automatic model management or background lifecycle policy yet.
+```ts
+import {transcribe} from 'react-native-tinyasr';
 
-Run `sh tests/check.sh`. Set JAVA_HOME to a full JDK with include/jni.h to syntax-check JNI too; Android Studio's bundled runtime has no such header. The fake C API tests buffering, file checks, output limits and lifetime only.
+const words = await transcribe({
+  model: '/absolute/path/en-ru-uk.tzf',
+  vad: '/absolute/path/silero_vad.onnx',
+  language: 'uk',
+  audio: '/absolute/path/voice.m4a',
+});
+console.log(words.map(w => (w.join ? '' : ' ') + w.text).join('').trim());
+```
 
-- `sh tests/modules.sh` runs the real Android and iOS modules on your computer with stand-ins for React Native and a fake engine: the same answers and errors on both, one answer per promise, no overlapping calls of one engine, no use of freed objects, and cleanup when a reload meets each kind of engine call. It also fails every C++ allocation of the JNI bridge in turn. It says nothing about recognition, speed, real memory use, ART, Codegen or React Native itself. The iOS part needs macOS, so CI runs only the JNI and Android parts.
-- `sh tests/setup.sh` tests `example/setup.sh` with stand-ins for the downloads and builds.
-- `node --experimental-strip-types --test tests/index.test.mjs` tests the JavaScript layer. It needs Node 22.13 or newer and does not run in CI.
+All paths are absolute paths on the device, without `file://`. See [Models](#models) for how to get them there.
 
-The example app (Expo 58, React Native 0.88.2) recognizes a short Ukrainian recording in release builds on an Android emulator and an iPhone simulator. No physical phone has been tried yet, so speed and memory there are unknown.
+## The microphone
 
-| | Declared | Tried |
+```ts
+import {startListening} from 'react-native-tinyasr';
+
+const recorder = await startListening({
+  model, vad, language: 'uk',
+  onPartial: words => setDraft(words),               // replaces the last draft
+  onFinal: words => setText(text => [...text, ...words]), // each word comes once
+});
+// later
+const {words, reason} = await recorder.stop();
+```
+
+Call it from a button. It asks for the permission, and nothing else in the library opens the microphone. Audio stays in a memory buffer of 8 seconds and is neither stored nor sent.
+
+The recording also ends by itself, with the words up to that point: `reason` is `interrupted` (a call or another app), `background` (the app left the screen) or `overrun` (the phone was 8 seconds behind). Await `recorder.done` to learn of it.
+
+## Your own stream
+
+```ts
+import {createSession} from 'react-native-tinyasr';
+
+const session = await createSession({model, vad, language: 'en', onPartial, onFinal});
+for await (const samples of source) await session.push(samples); // mono, 16 kHz, Int16Array or Float32Array
+const words = await session.finish();
+```
+
+Await each `push()`. Up to 30 seconds may wait; after that it rejects with `E_OVERFLOW`.
+
+## API
+
+| Function | Result |
+|---|---|
+| `transcribe({model, vad, language, audio \| pcm, onProgress?, signal?})` | `Promise<Word[]>` |
+| `createSession({model, vad, language, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{push, finish, cancel}>` |
+| `startListening({model, vad, language, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{stop, cancel, done}>` |
+| `loadModel({model, vad, signal?})` | Loads ahead of the first use; optional |
+| `getModelState()` | `'unloaded' \| 'loading' \| 'ready'` |
+| `release()` | Frees the model |
+
+- `Word` is `{text, start, end, join?}`. Times are in seconds. `join` means no space before this word.
+- `audio` is a WAV, M4A or MP3 file. `pcm` is a headerless file of 16-bit little-endian samples, mono, 16 kHz.
+- `language` is one code of the model, such as `uk`.
+- `onProgress(progress, duration)` gets the recognized share from 0 to 1 and the length of the audio in seconds (0 if unknown).
+- `onPause({at, finished})` comes at a pause, with the likelihood from 0 to 1 that the speaker has finished. Voice activity detection works inside the engine; there is no separate function for it.
+- `signal` is an `AbortSignal`. The engine stops after the piece it is decoding.
+- One engine does one thing at a time. A second call meanwhile rejects with `E_BUSY`, and so does `release()`.
+
+### Errors
+
+Every rejection is a `TinyASRError`. `code` is `E_BUSY` or `E_ASR`; `reason` says more:
+
+| `reason` | Meaning |
+|---|---|
+| `E_ARGUMENT` | A path, language or sample array that cannot be right |
+| `E_BUSY` | Another transcription, session or recording is running |
+| `E_CANCELLED` | By `cancel()`, an `AbortSignal` or a reload of the app |
+| `E_MODEL` | The model or VAD file is missing, damaged, of another version, or the VAD is over 16 MiB |
+| `E_PCM` | The recording is missing, empty or in a format that cannot be read |
+| `E_READ` | Reading failed on the way |
+| `E_SESSION` | The language is not in the model, or the session has ended |
+| `E_OUTPUT_LIMIT` | Over 1 MiB of words, about two hours of continuous speech. Split the recording |
+| `E_OVERFLOW` | Samples are pushed faster than they are recognized |
+| `E_PERMISSION` | The user or the app's configuration does not allow the microphone |
+| `E_MICROPHONE` | The microphone cannot start, for example during a call |
+| `E_UNKNOWN` | Anything else |
+
+## Expo
+
+Use a [development build](https://docs.expo.dev/develop/development-builds/introduction/). No config plugin is needed; `app.json` covers everything:
+
+```json
+{
+  "expo": {
+    "ios": {"infoPlist": {"NSMicrophoneUsageDescription": "Your speech is recognized on this device."}},
+    "android": {"permissions": ["android.permission.RECORD_AUDIO"]},
+    "plugins": [["expo-build-properties", {"android": {"buildArchs": ["arm64-v8a"]}}]]
+  }
+}
+```
+
+[example/](https://github.com/Bakalavr113/react-native-tinyasr/tree/main/example) is a complete Expo app.
+
+## Models
+
+`npx tinyasr-models [folder]` downloads `en-ru-uk.tzf` and `silero_vad.onnx` from the engine's pinned revision and checks them. It keeps complete files and restores damaged ones from its cache, `.tinyasr-cache` in the same folder. Add the folder to `.gitignore`, and run the command in CI before you build.
+
+To put the files into the app, let Metro treat them as assets:
+
+```js
+// metro.config.js
+const {getDefaultConfig} = require('expo/metro-config');
+const config = getDefaultConfig(__dirname);
+config.resolver.assetExts.push('tzf', 'onnx');
+module.exports = config;
+```
+
+```ts
+import {Asset} from 'expo-asset';
+
+async function pathOf(asset: number) {
+  const {localUri} = await Asset.fromModule(asset).downloadAsync();
+  return decodeURIComponent(localUri!.replace('file://', ''));
+}
+const model = await pathOf(require('./assets/models/en-ru-uk.tzf'));
+const vad = await pathOf(require('./assets/models/silero_vad.onnx'));
+```
+
+You can also download a model in your app and pass its path. Any uncompressed `.tzf` for the same engine revision works. Load only files you trust, and call `release()` before you overwrite one.
+
+The model stays in memory after the first call. Call `release()` when you do not need it for a while.
+
+## Platforms
+
+| | Supported | Tested for this version |
 |---|---|---|
-| React Native | 0.79 or newer (`peerDependencies`) | 0.88.2 only |
-| Android | API 24 or newer, every ABI you build the engine for | arm64-v8a emulator |
-| iOS | 15.6 or newer | arm64 simulator |
+| React Native | 0.80 or newer | 0.88.2 (Expo 58) |
+| iOS | 15.6 or newer, arm64 | iPhone 14 Pro (iOS 27.2.1) and iOS 26.1 simulator, release builds. The microphone only with automated stand-ins |
+| iOS simulator | Apple silicon | yes |
+| Android | API 24 or newer, arm64-v8a | Compiled and unit-tested on a computer. **No Gradle build, no device** |
 
-The setup script builds the engine for arm64-v8a, arm64 iPhones and the arm64 simulator. Intel simulators (x86_64) and other Android ABIs need their own engine build and are untested.
+Not supported: Intel simulators, 32-bit and x86 Android, the old architecture, the web.
 
-Before enabling live capture, measure release builds on a 2–3 GB Android phone and the oldest supported iPhone. Use identical Ukrainian clips of 3, 10 and 30 seconds, including silence and noise. Log cold load, warm p50/p95 decode time divided by audio duration, peak RSS, dropped frames and word error rate across 30 runs. Establish a baseline first, then set thresholds from measured variation. Compare one vs two threads and beam 1 vs 4 before changing defaults. For live audio, use a bounded native ring buffer, report overruns and coalesce partial results.
+## Performance
+
+Measured with one 4.8 s Ukrainian recording, one thread, beam 1.
+
+| | Setup | Median time | Speed |
+|---|---|---|---|
+| Engine alone | iPhone 14 Pro, 2,415 runs in 300 s | 124 ms | 38 times faster than the speech |
+| Call from JavaScript, `pcm` file | iPhone 14 Pro, 500 runs | 119 ms | 40 times |
+| The same | iOS simulator on an Apple silicon Mac, 500 runs | 104 ms | 46 times |
+
+The first row was measured in another app without React Native, so do not compare it with the second to the millisecond. No row includes the microphone or the decoding of compressed audio, and the simulator says nothing about phones. In the second row the longest pause of the JavaScript thread was 21 ms. In the first, the app took at most 109 MiB of memory (RSS); the phone was charging and in a second run became warm (thermal state "fair") after 258 s. Battery use has not been measured.
+
+Word error rate on 80 Ukrainian recordings of [FLEURS](https://huggingface.co/datasets/google/fleurs), on a Mac: TinyASR 7.8 %, Whisper small (Q5) 19.4 %, base 38.1 %, tiny 55.0 %. A small sample: expect other numbers with your speakers and microphones.
+
+### Measure it yourself
+
+Build the [example app](https://github.com/Bakalavr113/react-native-tinyasr/tree/main/example) in release mode and press **Benchmark**, or start it from a computer:
+
+```sh
+xcrun simctl launch booted dev.tinyasr.example -run benchmark/500
+```
+
+It reports the median and 95th percentile, compares the first and second half of the runs, counts differing results and measures the longest pause of the JavaScript thread. The numbers are also saved to `Documents/benchmark.json`.
+
+## Troubleshooting
+
+- **`TurboModuleRegistry … 'TinyASR' could not be found`**: rebuild the native app; Expo Go cannot work.
+- **`E_MODEL`**: check that the path is absolute, without `file://`, and that the file is not still compressed (`.gz`).
+- **`E_SESSION` at once**: the model does not have this `language`.
+- **`E_PCM` with an MP3 or M4A**: pass it as `audio`, not `pcm`. Files protected by DRM cannot be read.
+- **`has no engine for …` from Gradle**: set `reactNativeArchitectures=arm64-v8a`.
+- **iOS linker does not find `tinyasr`**: you are building for an Intel simulator.
+- **`reason: 'overrun'`**: the phone is too slow or too busy for live recognition. Record first, then use `transcribe()`.
+
+## Architecture
+
+```
+src/            JavaScript API and the Codegen spec
+ios/, android/  TurboModules, audio decoders, microphones
+cpp/Engine.hpp  shared C++: everything about recognition
+vendor/         TinyASR, compiled from the commit in ENGINE_VERSION
+```
+
+- One worker thread per module owns the engine. Nothing is recognized on the JavaScript or main thread.
+- Files are read and decoded in pieces, so their length does not matter for memory.
+- The microphone writes to a ring buffer; the worker reads from it. When 30 seconds bring no new words, the engine's session is replaced, so silence does not fill the memory.
+- A reload of the app cancels the work, closes the microphone and frees the model.
+- Nothing logs audio, words or paths.
+
+To build the engine yourself, see [example/README.md](https://github.com/Bakalavr113/react-native-tinyasr/blob/main/example/README.md).
+
+## License
+
+MIT for this library, see [LICENSE](LICENSE). TinyASR is under Apache 2.0, Silero VAD under MIT; see [THIRD_PARTY.md](THIRD_PARTY.md) before you ship the model files.

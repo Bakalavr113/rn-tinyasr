@@ -1,0 +1,59 @@
+# Builds the npm archive from the pinned engine. Publishes it only when "publish" is ticked, "private" is
+# removed from package.json and the npm environment allows it.
+# The first version must be published by hand: npm accepts a trusted publisher only for an existing package.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to npm
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency: release
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: sh tests/modules.sh
+      - run: node --experimental-strip-types --test tests/index.test.mjs tests/models.test.mjs
+      - run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build the engine for iPhone, simulator and Android
+        run: |
+          export ANDROID_NDK_HOME="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -d "$ANDROID_NDK_HOME"
+          # setup.sh wants a recording; the Ukrainian voice it would use may be missing here.
+          python3 -c "import wave; f = wave.open('$RUNNER_TEMP/silence.wav', 'wb'); f.setparams((1, 2, 16000, 0, 'NONE', '')); f.writeframes(bytes(32000))"
+          sh example/setup.sh all "$RUNNER_TEMP/silence.wav"
+      - run: node scripts/package.mjs
+      - run: shasum -a 256 *.tgz
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: npm
+          path: '*.tgz'
+          if-no-files-found: error
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: npm
+      - run: npm publish ./*.tgz --access public
