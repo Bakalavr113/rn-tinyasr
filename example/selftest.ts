@@ -1,7 +1,7 @@
 import {File, Paths} from 'expo-file-system';
 import {
   createSession, getModelState, loadModel, release, transcribe, TinyASRError, type ErrorReason, type ModelFiles, type Word,
-} from 'react-native-tinyasr';
+} from 'rn-tinyasr';
 
 type Options = ModelFiles & {pcm: string; samples: Int16Array; language: string};
 const text = (words: Word[]) => words.map(w => w.text).join(' ');

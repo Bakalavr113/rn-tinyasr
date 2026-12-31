@@ -1,5 +1,5 @@
 {
-  "name": "react-native-tinyasr",
+  "name": "rn-tinyasr",
   "version": "0.1.0",
   "private": true,
   "description": "On-device speech recognition for React Native: files, streams and the microphone",

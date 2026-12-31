@@ -19,7 +19,7 @@ android {
     def built = (file("../vendor/android").listFiles() ?: []).findAll { new File(it, "libtinyasr.a").exists() }*.name
     def wanted = rootProject.findProperty("reactNativeArchitectures")?.split(",")*.trim() ?: built
     def archs = built.intersect(wanted)
-    if (!archs) throw new GradleException("react-native-tinyasr has no engine for $wanted, only for $built")
+    if (!archs) throw new GradleException("rn-tinyasr has no engine for $wanted, only for $built")
     ndk { abiFilters(*archs) }
   }
   externalNativeBuild { cmake { path "CMakeLists.txt" } }
