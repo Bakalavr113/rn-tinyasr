@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2027-01-01)
 
 - `detectLanguage()` finds the language of a recording among the codes you expect, with a probability.
 - `paragraphs`: line breaks in long texts, for files, pushed audio and the microphone. Off by default.

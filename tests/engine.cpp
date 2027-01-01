@@ -56,7 +56,9 @@ void tinyasr_free(tinyasr_models* m) {
 }
 void tinyasr_set_threads(tinyasr_models* m, uint32_t n) { assert(m && fake.files == 0); fake.threads = n; }
 int tinyasr_set_para_file(tinyasr_models* m, const char* path, char* err, size_t n) {
-  assert(m && fake.files == 0 && fakeSession.active == 0);
+  assert(m);
+  assert(fake.files == 0);
+  assert(fakeSession.active == 0);
   fake.paragraphs.push_back(path ? path : "");
   if (!path || std::string(path) != "bad.tpar") return 1;
   std::snprintf(err, n, "bad paragraphs");
@@ -724,7 +726,8 @@ static void detectsTheLanguage() {
   tiny::Engine e;
   assert(e.detect(1, "lid", "lidvad", "uk,no-Bokmål", "test.pcm") == R"({"language":"uk","probability":0.8750})");
   assert(fakeDetector.candidates == "uk,no-Bokmål" && fakeDetector.heard == 2 && fakeDetector.last == -1.f);
-  assert(fakeDetector.active == 0 && fake.loads == 0);  // nothing stays in memory, and no model is needed
+  assert(fakeDetector.active == 0);
+  assert(fake.loads == 0);  // nothing stays in memory, and no model is needed
   fakeDetector.result = 0;
   assert(e.detect(2, "lid", "lidvad", "uk", "test.pcm") == "null");
   fakeDetector.result = -1;
