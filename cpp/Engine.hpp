@@ -235,6 +235,7 @@ class Engine {
   void format(const string& path) {
     if (path == paragraphs) return;
     if (path.find('\0') != string::npos) throw runtime_error("E_MODEL");
+    string next = path;  // before the call: afterwards nothing may fail
     requireRegular(path, "paragraphs file");
     requireSmall(path, "paragraphs file");
     char err[512]{};
@@ -243,7 +244,7 @@ class Engine {
       tinyasr_set_para_file(model.get(), nullptr, nullptr, 0);
       throw runtime_error(string("E_MODEL paragraphs file: ") + err);
     }
-    paragraphs = path;
+    paragraphs.swap(next);
   }
 
   void report(double position) {
@@ -493,8 +494,10 @@ public:
       // Words that did not change for so long are final. Without any, the start of a word may be in the tail.
       // Paragraphs are made when a session finishes.
       if (shown || (spoken && !paragraphs.empty())) {
+        const bool open = shown;
+        spoken = false;
         batch(out, tinyasr_session_finish(session.get()));
-        tail.clear();
+        if (open || spoken) tail.clear();
       }
       startSession();
       offset = heard - int64_t(tail.size());

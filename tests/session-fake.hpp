@@ -14,9 +14,10 @@ struct FakeSession {
   uint32_t beam = 0;              // of the current session
   std::string terms;
   std::function<std::string(size_t)> push;
+  std::string last = R"([{"type":"commit","words":[{"text":"a"}]}])";  // what a finish answers
   FakeSession& operator=(FakeSession&& o) {
     active = o.active; created = o.created; finishes = o.finishes; count = 0;
-    heard = std::move(o.heard); push = std::move(o.push);
+    heard = std::move(o.heard); push = std::move(o.push); last = std::move(o.last);
     return *this;
   }
 };
@@ -46,6 +47,6 @@ const char* tinyasr_session_push(tinyasr_session* s, const float* pcm, size_t n)
 }
 const char* tinyasr_session_finish(tinyasr_session* s) {
   ++fakeSession.finishes;
-  return answer(s, R"([{"type":"commit","words":[{"text":"a"}]}])");
+  return answer(s, fakeSession.last);
 }
 void tinyasr_session_free(tinyasr_session* s) { --fakeSession.active; delete s; }

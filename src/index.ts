@@ -42,7 +42,7 @@ export type DetectOptions = AudioFile & {
   /** The file of downloadExtra('detector'). */
   detector: string;
   vad: string;
-  /** The codes to choose from. Fewer make fewer mistakes. By default all of getSupportedLanguages(). */
+  /** Codes of getSupportedLanguages() to choose from, by default all. Fewer make fewer mistakes. */
   languages?: readonly string[];
   signal?: Signal;
 };
@@ -215,7 +215,7 @@ export async function detectLanguage(options: DetectOptions): Promise<Detection 
   const {languages: codes = Object.keys(languages), signal} = options;
   const detector = toPath(options.detector), vad = toPath(options.vad), [path, decode] = audioOf(options);
   if (!Array.isArray(codes) || !codes.length) throw new TinyASRError('E_ARGUMENT', 'Expected languages as a list of codes');
-  codes.forEach(requireLanguage);
+  codes.forEach(modelOf); // the detector would take an unknown code for silence
   const id = ++lastId;
   return JSON.parse(await run(id, signal, () => Native.detect(id, detector, vad, codes.join(','), path, decode)));
 }

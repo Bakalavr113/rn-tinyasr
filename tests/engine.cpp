@@ -471,6 +471,16 @@ static void finishesWordsThatStoppedChanging() {
   assert(fakeSession.heard.empty());  // nothing is heard twice once it has become words
   fakeSession.push = [](size_t) { return kPiece; };
   assert(e.push(1, second.data(), 1) == "[" + batchAt("31.0000", kPiece) + "]");
+  // Words that the finish withdraws are news too.
+  e.discard();
+  begin(e, 2);
+  fakeSession.last = kEmpty;
+  fakeSession.push = [](size_t) { return kPartial; };
+  e.push(2, second.data(), second.size());
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  all.clear();
+  for (int i = 0; i < 30; ++i) all += e.push(2, second.data(), second.size());
+  assert(all.find(batchAt("0.0000", kEmpty)) != std::string::npos);
 }
 static void cancelsOnlyTheNamedWork() {
   tiny::Engine e;
@@ -703,6 +713,25 @@ static void givesParagraphsToAQuietSession() {
     assert(fakeSession.finishes == (paragraphs && spoken ? 1 : 0));  // the next ones said nothing
   }
 }
+// A word that begins just before the restart is heard again, unless the finish has made it a word.
+static void keepsTheStartOfAWordWithParagraphs() {
+  const std::vector<int16_t> second(16000);
+  const std::string replace = R"([{"type":"replace","words":[{"text":"a"}]}])";
+  for (const auto& last : {std::string("[]"), replace, kPiece}) {
+    fake = {};
+    fakeSession = {};
+    fakeSession.last = last;
+    tiny::Engine e;
+    e.begin(1, "a", "vad", "uk", {}, "p.tpar");
+    fakeSession.push = [](size_t) { return kPiece; };
+    e.push(1, second.data(), second.size());
+    fakeSession.push = [](size_t) { return std::string("[]"); };
+    for (int i = 0; i < 30; ++i) e.push(1, second.data(), second.size());
+    assert(fakeSession.created == 2);
+    assert(fakeSession.finishes == 1);
+    assert(fakeSession.heard.size() == (last == kPiece ? 0 : 32000));
+  }
+}
 // A replace repeats all words of the session. Hours of them must not cost the words themselves.
 static void losesParagraphsBeforeWords() {
   tiny::Engine e;
@@ -816,6 +845,7 @@ int main() {
   reportsAboutAHundredSteps();
   setsParagraphsWithoutAnotherLoad();
   givesParagraphsToAQuietSession();
+  keepsTheStartOfAWordWithParagraphs();
   losesParagraphsBeforeWords();
   detectsTheLanguage();
   detectsFromTheFirstMinuteOnly();

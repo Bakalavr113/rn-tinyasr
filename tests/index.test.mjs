@@ -478,7 +478,7 @@ test('detects one of the languages', async () => {
   native.detect = async () => 'null';
   assert.equal(await detectLanguage({...files, pcm: '/a.pcm'}), null);
   native.detect = async () => { throw Error('not called'); };
-  for (const wrong of [{languages: []}, {languages: 'uk'}, {languages: ['uk,en']}, {languages: [1]}, {detector: 'd'}, {vad: undefined},
+  for (const wrong of [{languages: []}, {languages: 'uk'}, {languages: ['uk,en']}, {languages: [1]}, {languages: ['uk', 'xyz']}, {detector: 'd'}, {vad: undefined},
     {pcm: undefined}, {audio: '/a.wav'}])
     await rejects(detectLanguage({...files, pcm: '/a.pcm', ...wrong}), 'E_ARGUMENT');
   await rejects(detectLanguage({...files, pcm: '/a.pcm', signal: AbortSignal.abort()}), 'E_CANCELLED');
