@@ -1,11 +1,12 @@
 import {File, Paths} from 'expo-file-system';
 import {Platform} from 'react-native';
 import {
-  createSession, deleteModel, downloadModel, getDownloadedModel, getModelState, loadModel, release, transcribe, TinyASRError,
+  createSession, deleteModel, detectLanguage, downloadExtra, downloadModel, getDownloadedExtra, getDownloadedModel,
+  getModelState, loadModel, release, toSrt, toVtt, transcribe, TinyASRError,
   type ErrorReason, type ModelFiles, type Word,
 } from 'rn-tinyasr';
 
-type Options = ModelFiles & {pcm: string; samples: Int16Array; language: string};
+type Options = ModelFiles & {detector: string; paragraphs: string; pcm: string; samples: Int16Array; language: string};
 const text = (words: Word[]) => words.map(w => w.text).join(' ');
 const check = (ok: boolean, what: string) => { if (!ok) throw Error(what); };
 async function fails(reason: ErrorReason, work: Promise<unknown>) {
@@ -35,8 +36,8 @@ function tests() {
   return {passed, test};
 }
 
-/** downloadModel() with the real server: about 70 MB. Deletes the downloaded Ukrainian model. */
-export async function downloadtest({pcm, ...options}: Options) {
+/** downloadModel() and downloadExtra() with the real server: about 75 MB. Deletes the downloaded Ukrainian model. */
+export async function downloadtest({pcm, detector: _, paragraphs: __, ...options}: Options) {
   const {language} = options;
   const {passed, test} = tests();
   const expected = text(await transcribe({...options, pcm}));
@@ -66,6 +67,12 @@ export async function downloadtest({pcm, ...options}: Options) {
     const found = await getDownloadedModel(language);
     check(found?.model === again.model && found.vad === again.vad && performance.now() - start < 1000, 'not reused');
   });
+  await test('extras', async () => {
+    const detector = await downloadExtra('detector'), paragraphs = await downloadExtra('paragraphs');
+    check((await detectLanguage({...detector, pcm}))?.language === language, 'another language');
+    check(text(await transcribe({...options, ...paragraphs, pcm})) === expected, 'other words');
+    check((await getDownloadedExtra('detector'))?.detector === detector.detector, 'not kept');
+  });
   await test('failures', async () => {
     await fails('E_NETWORK', downloadModel('fr', undefined, {baseUrl: 'https://nobody.invalid'}));
     await fails('E_NETWORK', downloadModel('fr', undefined, {baseUrl: 'https://raw.githubusercontent.com/dkaraush/none'}));
@@ -82,7 +89,7 @@ export async function downloadtest({pcm, ...options}: Options) {
 }
 
 /** The public API with the real engine, inside a real app. Returns the names of what passed; throws at a failure. */
-export async function selftest({pcm, samples, ...options}: Options) {
+export async function selftest({pcm, samples, detector, paragraphs, ...options}: Options) {
   const {language, ...files} = options;
   const {passed, test} = tests();
   const expected = text(await transcribe({...options, pcm}));
@@ -116,6 +123,40 @@ export async function selftest({pcm, samples, ...options}: Options) {
     check(text(words).toLowerCase() === expected.toLowerCase(), 'other words');
     check(seen[0] === 0 && seen.at(-1) === 1 && seen.every((p, i) => p >= (seen[i - 1] ?? 0)), 'progress ' + seen);
     check(Math.abs(seconds - samples.length / 16000) < 0.05, 'duration ' + seconds);
+  });
+  await test('language', async () => {
+    const found = await detectLanguage({detector, vad: files.vad, pcm});
+    check(found?.language === language && found.probability > 0.75, `found ${found?.language} ${found?.probability}`);
+    const wav = new File(Paths.cache, 'selftest.wav');
+    wav.create({overwrite: true});
+    await wav.write(stereoWav(samples));
+    const other = await detectLanguage({detector, vad: files.vad, audio: wav.uri, languages: ['en', language]});
+    wav.delete();
+    check(other?.language === language, 'another language from a WAV file');
+    await fails('E_MODEL', detectLanguage({detector: pcm, vad: files.vad, pcm}));
+    await fails('E_PCM', detectLanguage({detector, vad: files.vad, audio: files.model}));
+  });
+  await test('paragraphs and subtitles', async () => {
+    // Long enough for a paragraph: the recording eight times.
+    const long = new Int16Array(samples.length * 8);
+    for (let i = 0; i < 8; i++) long.set(samples, i * samples.length);
+    const file = new File(Paths.cache, 'selftest.pcm');
+    file.create({overwrite: true});
+    await file.write(new Uint8Array(long.buffer));
+    const isWord = (w: Word) => w.text.trim() !== '';
+    const plain = await transcribe({...options, pcm: file.uri});
+    const broken = await transcribe({...options, paragraphs, pcm: file.uri});
+    file.delete();
+    check(plain.every(isWord) && !broken.every(isWord), 'no line break, or one without asking');
+    check(text(broken.filter(isWord)) === text(plain), 'other words with paragraphs');
+    const final: Word[] = [];
+    const session = await createSession({...options, paragraphs, onFinal: w => final.push(...w)});
+    for (let i = 0; i < long.length; i += 16000) await session.push(long.subarray(i, i + 16000));
+    const words = await session.finish();
+    check(final.every(isWord) && text(words.filter(isWord)) === text(final), 'other words in a session');
+    check(!words.every(isWord), 'no line break in a session');
+    check(/^1\n00:00:0\d,\d{3} --> 00:00:\d\d,\d{3}\n\S/.test(toSrt(broken)) && toVtt(broken).startsWith('WEBVTT\n\n00:'),
+      'no subtitles');
   });
   await test('terms', async () => {
     const words = await transcribe({...options, pcm, terms: ['Ковальчук', 'Крижопіль']});

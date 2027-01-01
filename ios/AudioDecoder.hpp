@@ -58,7 +58,7 @@ public:
   AudioDecoder(const AudioDecoder&) = delete;
   AudioDecoder& operator=(const AudioDecoder&) = delete;
   double seconds() const { return length; }
-  // consume(const int16_t* interleaved, size_t frames, int channels), a second at most at a time.
+  // consume(const int16_t* interleaved, size_t frames, int channels), a second at most at a time. False ends the reading.
   template <class F> void read(F&& consume) {
     std::vector<int16_t> samples(16000 * channels);
     for (;;) {
@@ -66,7 +66,7 @@ public:
       UInt32 frames = 16000;
       if (ExtAudioFileRead(file, &frames, &buffers)) throw std::runtime_error("E_READ");
       if (!frames) return;
-      consume(samples.data(), size_t(frames), int(channels));
+      if (!consume(samples.data(), size_t(frames), int(channels))) return;
     }
   }
 };

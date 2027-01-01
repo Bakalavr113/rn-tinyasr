@@ -16,13 +16,13 @@ const stubs = {
   './NativeTinyASR': module('export default globalThis.tinyasrNative'),
   './microphone': module('export const mayRecord = async () => globalThis.tinyasrNative.allowed'),
 };
-// Metro finds "./errors" and "./catalog" without an extension; Node does not.
+// Metro finds these files without an extension; Node does not.
 register(module(`
   const stubs = ${JSON.stringify(stubs)};
   export const resolve = (name, context, next) => stubs[name]
-    ? {url: stubs[name], shortCircuit: true} : next(['./errors', './catalog'].includes(name) ? name + '.ts' : name, context);`));
+    ? {url: stubs[name], shortCircuit: true} : next(['./errors', './catalog', './subtitles'].includes(name) ? name + '.ts' : name, context);`));
 const {transcribe, release, loadModel, getModelState, createSession, startListening, TinyASRError,
-  downloadModel, getDownloadedModel, deleteModel, getSupportedLanguages} = await import('../src/index.ts');
+  downloadModel, getDownloadedModel, deleteModel, getSupportedLanguages, detectLanguage, downloadExtra, getDownloadedExtra} = await import('../src/index.ts');
 const {archives, languages, revision} = await import('../src/catalog.ts');
 const emit = event => { for (const listener of [...listeners]) listener({progress: 0, batches: '[]', ...event}); };
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
@@ -36,7 +36,7 @@ test('joins the words of every piece, in order', async () => {
   native.reply = JSON.stringify([[{type: 'commit', words: [word('Привіт')]}], [{type: 'commit', words: []}],
     [{type: 'commit', words: [word('світе'), word('.')]}]]);
   assert.deepEqual(await transcribe(good), [word('Привіт'), word('світе'), word('.')]);
-  assert.deepEqual(native.calls.map(c => [...c.slice(0, 5), c[6]]), [['/m.tzf', '/v.onnx', 'uk', '', '/a.pcm', false]]);
+  assert.deepEqual(native.calls.map(c => [...c.slice(0, 6), c[7]]), [['/m.tzf', '/v.onnx', 'uk', '', '', '/a.pcm', false]]);
 });
 test('takes file URIs, and content URIs for audio', async () => {
   native.calls.length = 0;
@@ -44,7 +44,7 @@ test('takes file URIs, and content URIs for audio', async () => {
   await transcribe({...good, model: 'file:///my%20m.tzf', vad: 'file://localhost/v.onnx', pcm: 'file:/%D0%B0.pcm'});
   await transcribe({...good, pcm: undefined, audio: 'content://media/audio/a%20b'});
   await transcribe({...good, pcm: '/100%.pcm'});
-  assert.deepEqual(native.calls.map(c => [c[0], c[1], c[4]]), [['/my m.tzf', '/v.onnx', '/а.pcm'],
+  assert.deepEqual(native.calls.map(c => [c[0], c[1], c[5]]), [['/my m.tzf', '/v.onnx', '/а.pcm'],
     ['/m.tzf', '/v.onnx', 'content://media/audio/a%20b'], ['/m.tzf', '/v.onnx', '/100%.pcm']]);
 });
 test('keeps terms apart and refuses what is not a list of them', async () => {
@@ -124,7 +124,7 @@ test('gives every failure a reason', async () => {
 test('decodes other formats and reports the progress of its own work only', async () => {
   const seen = [];
   native.transcribe = async (...args) => {
-    const [, , , , path, id, decode] = args;
+    const [, , , , , path, id, decode] = args;
     assert.deepEqual([path, decode], ['/a.m4a', true]);
     emit({id, type: 'progress', progress: 0});
     emit({id: id - 1, type: 'progress', progress: 0.3});
@@ -139,7 +139,7 @@ test('an abort cancels the named work and always rejects', async () => {
   const controller = new AbortController();
   let id;
   native.calls.length = 0;
-  native.transcribe = async (...args) => { id = args[5]; controller.abort(); return '[]'; };  // native was faster
+  native.transcribe = async (...args) => { id = args[6]; controller.abort(); return '[]'; };  // native was faster
   await rejects(transcribe({...good, signal: controller.signal, onProgress: () => {}}), 'E_CANCELLED');
   assert.deepEqual(native.calls, [['cancel', id]]);
   assert.equal(listeners.size, 0);
@@ -425,4 +425,79 @@ test('lists the languages, each with a model', () => {
   for (const code of all) assert.ok(archives[languages[code]], code);
   all.length = 0;
   assert.ok(getSupportedLanguages().length > 70);
+});
+
+const spoken = (text, start, end, join) => ({text, start, end, ...(join ? {join} : {})});
+const newLine = (text, at) => spoken(text, at, at, true);
+test('passes the paragraph file on and keeps the line breaks as words', async () => {
+  native.calls.length = 0;
+  const transcribeBefore = native.transcribe;
+  native.transcribe = async (...args) => { native.calls.push(args); return native.reply; };
+  const words = [spoken('Так.', 0, 1), newLine('\n\n', 1), spoken('Ні.', 2, 3, true)];
+  native.reply = JSON.stringify([[{type: 'commit', words}]]);
+  assert.deepEqual(await transcribe({...good, paragraphs: 'file:///my%20p.tpar'}), words);
+  assert.equal(native.calls[0][4], '/my p.tpar');
+  for (const paragraphs of ['p.tpar', '', 'content://a/b'])
+    for (const work of [transcribe({...good, paragraphs}), createSession({...live, paragraphs}), startListening({...live, paragraphs})])
+      await rejects(work, 'E_ARGUMENT');
+  assert.equal(native.calls.length, 1);
+  native.transcribe = transcribeBefore;
+});
+test('a session puts the line breaks into its result only', async () => {
+  const final = [];
+  const replace = (...words) => ({type: 'replace', words});
+  const said = (text, at) => ({type: 'commit', words: [spoken(text, at, at + 1)]});
+  native.begin = async (...args) => { native.calls.push(args); return true; };
+  native.calls.length = 0;
+  const session = await createSession({...live, paragraphs: '/p.tpar', onFinal: words => final.push(...words)});
+  assert.deepEqual(native.calls[0].slice(1), ['/m.tzf', '/v.onnx', 'uk', '', '/p.tpar']);
+  // After half a minute of silence the engine begins again: each replace is about its own words.
+  const replies = [
+    [batch(0, said('a', 0))],
+    [batch(0, said('b', 2), replace(spoken('a', 0, 1), newLine('\n', 1), spoken('b', 2, 3, true))), batch(40, said('c', 0))],
+  ];
+  native.push = async () => JSON.stringify(replies.shift());
+  native.finish = async () => JSON.stringify([batch(40, said('d', 2), replace(spoken('c', 0, 1), newLine('\n\n', 1), spoken('d', 2, 3, true)))]);
+  await session.push(new Int16Array(1));
+  await session.push(new Int16Array(1));
+  const words = await session.finish();
+  assert.deepEqual(texts(words), ['a', '\n', 'b', 'c', '\n\n', 'd']);
+  assert.deepEqual(words.map(w => w.start), [0, 1, 2, 40, 41, 42]);
+  assert.deepEqual(texts(final), ['a', 'b', 'c', 'd']);
+});
+
+test('detects one of the languages', async () => {
+  const calls = [];
+  native.detect = async (...args) => { calls.push(args); return '{"language":"uk","probability":0.93}'; };
+  const files = {detector: 'file:///d%20d.bin', vad: '/v.onnx'};
+  assert.deepEqual(await detectLanguage({...files, audio: 'content://a/b', languages: ['uk', 'no-Bokmål']}),
+    {language: 'uk', probability: 0.93});
+  await detectLanguage({...files, pcm: '/a.pcm'});
+  assert.deepEqual(calls.map(c => c.slice(1)), [['/d d.bin', '/v.onnx', 'uk,no-Bokmål', 'content://a/b', true],
+    ['/d d.bin', '/v.onnx', Object.keys(languages).join(','), '/a.pcm', false]]);
+  native.detect = async () => 'null';
+  assert.equal(await detectLanguage({...files, pcm: '/a.pcm'}), null);
+  native.detect = async () => { throw Error('not called'); };
+  for (const wrong of [{languages: []}, {languages: 'uk'}, {languages: ['uk,en']}, {languages: [1]}, {languages: ['uk', 'xyz']}, {detector: 'd'}, {vad: undefined},
+    {pcm: undefined}, {audio: '/a.wav'}])
+    await rejects(detectLanguage({...files, pcm: '/a.pcm', ...wrong}), 'E_ARGUMENT');
+  await rejects(detectLanguage({...files, pcm: '/a.pcm', signal: AbortSignal.abort()}), 'E_CANCELLED');
+});
+test('downloads and finds what detection and paragraphs need', async () => {
+  const wanted = [];
+  native.download = async (id, url, file, sha256) => { wanted.push([url.split('/').pop(), sha256]); return '/kept/' + file; };
+  native.downloaded = async file => (file.startsWith('tinypar') ? '' : '/kept/' + file);
+  const name = archive => '/kept/' + archive.replace('.', `-${archives[archive].sha256.slice(0, 12)}.`);
+  const seen = [];
+  assert.deepEqual(await downloadExtra('detector', (share, total) => seen.push(share, total)),
+    {detector: name('tinylid.bin'), vad: name('silero_vad.onnx')});
+  assert.deepEqual(seen, [1, archives['tinylid.bin'].size + archives['silero_vad.onnx'].size]);
+  assert.deepEqual(await downloadExtra('paragraphs'), {paragraphs: name('tinypar.tpar')});
+  assert.deepEqual(wanted, ['tinylid.bin', 'silero_vad.onnx', 'tinypar.tpar'].map(a => [a + '.gz', archives[a].sha256]));
+  assert.deepEqual(await getDownloadedExtra('detector'), {detector: name('tinylid.bin'), vad: name('silero_vad.onnx')});
+  assert.equal(await getDownloadedExtra('paragraphs'), null);
+  for (const bad of ['uk', 'toString', undefined]) {
+    await rejects(downloadExtra(bad), 'E_ARGUMENT');
+    await rejects(getDownloadedExtra(bad), 'E_ARGUMENT');
+  }
 });

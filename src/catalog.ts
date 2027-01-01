@@ -3,6 +3,8 @@ export const revision = 'caecfc07cc1ebc5cc13337642ae7641c56455a6d';
 /** `sha256` and `size` are of the .gz archive. */
 export const archives: Readonly<Record<string, {sha256: string; size: number}>> = {
   'silero_vad.onnx': {sha256: '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13', size: 1936861},
+  'tinylid.bin': {sha256: '3c5a84e8ef21c8245f07a9fe1f3ea2c0bf1366b2a2db7ecc26668d491ecf8e79', size: 3878012},
+  'tinypar.tpar': {sha256: 'e8b35212b43fd673de7fd86ced813fe44a2b126132a52b1c394d227e04917f4c', size: 714848},
   'en-ru-uk.tzf': {sha256: '5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53', size: 33400935},
   'en-es-it-pt.tzf': {sha256: '7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20', size: 32201841},
   'fr-de.tzf': {sha256: 'bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226', size: 32274593},

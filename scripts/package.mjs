@@ -10,16 +10,17 @@ const text = file => read(file).toString();
 
 const pin = text('vendor/ENGINE_VERSION');
 const commit = pin.match(/^commit\s+([a-f0-9]{40})$/m)[1];
-if (!pin.includes(sha256('vendor/include/tinyasr.h'))) throw Error('Header differs from the pinned TinyASR');
+for (const header of ['tinyasr.h', 'tinylid.h'])
+  if (!pin.includes(sha256('vendor/include/' + header))) throw Error(header + ' differs from the pinned TinyASR');
 
 const libraries = {
   'vendor/android/': ['arm64-v8a/libtinyasr.a', 'x86_64/libtinyasr.a'],
   'vendor/TinyASR.xcframework/': ['Info.plist', 'ios-arm64/libtinyasr.a', 'ios-arm64-simulator/libtinyasr.a'],
 };
-const required = ['vendor/ENGINE_VERSION', 'vendor/include/tinyasr.h', 'package.json', 'README.md', 'LICENSE',
+const required = ['vendor/ENGINE_VERSION', 'vendor/include/tinyasr.h', 'vendor/include/tinylid.h', 'package.json', 'README.md', 'LICENSE',
   'CHANGELOG.md', 'THIRD_PARTY.md', 'TinyASR-LICENSE', 'RNTinyASR.podspec', 'app.plugin.js', 'scripts/models.mjs', 'scripts/models.json',
   'src/index.ts',
-  'src/errors.ts', 'src/catalog.ts', 'src/microphone.ts', 'src/NativeTinyASR.ts', 'cpp/Engine.hpp', 'cpp/CaptureBuffer.hpp',
+  'src/errors.ts', 'src/catalog.ts', 'src/microphone.ts', 'src/subtitles.ts', 'src/NativeTinyASR.ts', 'cpp/Engine.hpp', 'cpp/CaptureBuffer.hpp',
   'cpp/Resampler.hpp', 'ios/RNTinyASR.mm', 'ios/Microphone.mm', 'ios/ModelStore.h', 'ios/ModelStore.mm', 'ios/AudioDecoder.hpp', 'android/bridge.cpp',
   'android/build.gradle', 'android/CMakeLists.txt', 'android/consumer-rules.pro',
   ...['AndroidManifest.xml', ...['AudioDecoder', 'Microphone', 'ModelStore', 'TinyASRModule', 'TinyASRPackage']
@@ -35,7 +36,7 @@ for (const [folder, files] of Object.entries(libraries)) {
     if (!file.endsWith('.a')) continue;
     const bytes = read(folder + file);
     if (bytes.subarray(0, 8).toString() !== '!<arch>\n') throw Error('Not a library: ' + file);
-    for (const name of ['tinyasr_file_push', 'tinyasr_session_push'])
+    for (const name of ['tinyasr_file_push', 'tinyasr_session_push', 'tinylid_detect', 'tinyasr_set_para_file'])
       if (!bytes.includes(name)) throw Error(file + ' lacks ' + name);
     for (const section of ['.llvmbc', '__bitcode'])
       if (bytes.includes(section)) throw Error(file + ' carries bitcode, which only makes it larger');

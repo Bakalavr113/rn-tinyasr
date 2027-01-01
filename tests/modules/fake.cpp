@@ -3,6 +3,7 @@
 // Every engine must use its own model path: calls and models are checked per path, because
 // two engines may run at once, but the calls of one engine may not overlap.
 #include <tinyasr.h>
+#include <tinylid.h>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -14,7 +15,7 @@
 #include <set>
 #include <string>
 
-struct tinyasr_models { std::string path; int files = 0; };
+struct tinyasr_models { std::string path; int files = 0; std::string line{}; };  // line: what ends a text with paragraphs
 struct tinyasr_session { tinyasr_models* model; size_t heard = 0; std::string json{}, text = "Привіт 🙂"; };
 struct tinyasr_file { tinyasr_models* model; int ready = 0; size_t heard = 0; bool finished = false; std::string json{}, text = "Привіт 🙂"; };
 
@@ -55,7 +56,7 @@ template <class T> static T* alive(T* p) {
   return p;
 }
 
-enum { LOAD = 1, PUSH, NEXT, FINISH, FREE, HEAR };  // as in the tests
+enum { LOAD = 1, PUSH, NEXT, FINISH, FREE, HEAR, DETECT };  // as in the tests
 extern "C" {
 void fake_hold(int where) { std::lock_guard<std::mutex> l(lock); point = where; held = released = false; }
 bool fake_held() { std::unique_lock<std::mutex> l(lock); return wait(l, held); }
@@ -71,6 +72,8 @@ JAVA(void, go)(void*, void*) { fake_go(); }
 JAVA(int32_t, models)(void*, void*) { return fake_models(); }
 JAVA(int32_t, loads)(void*, void*) { return fake_loads(); }
 JAVA(int32_t, pushes)(void*, void*) { return fake_pushes(); }
+int fake_objects();
+JAVA(int32_t, objects)(void*, void*) { return fake_objects(); }
 }
 
 uint32_t tinyasr_version() { return 10; }
@@ -102,6 +105,39 @@ void tinyasr_free(tinyasr_models* m) {
   --live[path];
   --models;
 }
+int tinyasr_set_para_file(tinyasr_models* m, const char* path, char* err, size_t n) {
+  Call c(alive(m)->path, -1);
+  if (m->files) die("paragraphs were set while a file or session was open");
+  m->line.clear();
+  if (path && std::strstr(path, "bad")) { std::snprintf(err, n, "bad paragraphs"); return 0; }
+  if (path) m->line = ",{\"text\":\"\\n\\n\",\"start\":1,\"end\":1,\"join\":true}";
+  return 1;
+}
+// Answers the first candidate; its probability tells the seconds heard.
+struct TinylidModel { bool vad = false; };
+TinylidModel* tinylid_load(const uint8_t* bytes, size_t n) {
+  if (n < 3 || !std::memcmp(bytes, "bad", 3)) return nullptr;
+  auto m = new TinylidModel;
+  created(m);
+  return m;
+}
+void tinylid_free(TinylidModel* m) { alive(m); destroyed(m); delete m; }
+void tinylid_set_threads(TinylidModel* m, uint32_t) { alive(m); }
+int32_t tinylid_set_vad(TinylidModel* m, const uint8_t* bytes, size_t n) {
+  alive(m)->vad = n >= 3 && std::memcmp(bytes, "bad", 3);
+  return m->vad ? 0 : -1;
+}
+int32_t tinylid_detect(const TinylidModel* m, const float*, size_t n, const char* candidates, char* out, size_t, float* p) {
+  if (!alive(m)->vad) die("detection without a VAD");
+  Call c("detector " + std::to_string(reinterpret_cast<uintptr_t>(m)), DETECT);
+  const size_t length = std::strcspn(candidates, ",");
+  if (!std::strncmp(candidates, "xx", length)) return 0;
+  std::memcpy(out, candidates, length);
+  out[length] = 0;
+  *p = n / 16000.f / 100;
+  return 1;
+}
+int fake_objects() { std::lock_guard<std::mutex> l(lock); return int(objects.size()); }
 void tinyasr_set_threads(tinyasr_models* m, uint32_t) { alive(m); }
 tinyasr_file* tinyasr_file_new(const tinyasr_models* model, const char* lang, uint32_t, char* err, size_t n) {
   auto m = const_cast<tinyasr_models*>(alive(model));
@@ -141,7 +177,7 @@ void tinyasr_file_finish(tinyasr_file* f) {
 }
 const char* tinyasr_file_next(tinyasr_file* f) {
   Call c(alive(f)->model->path, NEXT);
-  f->json = "[{\"text\":\"" + f->text + "\",\"start\":0,\"end\":1}]";
+  f->json = "[{\"text\":\"" + f->text + "\",\"start\":0,\"end\":1}" + f->model->line + "]";
   return f->ready-- > 0 ? f->json.c_str() : nullptr;
 }
 float tinyasr_file_position(const tinyasr_file* f) { return alive(f)->heard / 16000.f; }
@@ -178,6 +214,6 @@ const char* tinyasr_session_push(tinyasr_session* s, const float*, size_t n) {
 const char* tinyasr_session_finish(tinyasr_session* s) {
   Call c(alive(s)->model->path, FINISH);
   s->json = "[{\"type\":\"commit\",\"words\":[{\"text\":\"" + s->text + "\",\"start\":0,\"end\":" +
-            std::to_string(s->heard / 1600) + "}]}]";
+            std::to_string(s->heard / 1600) + "}" + s->model->line + "]}]";
   return s->json.c_str();
 }

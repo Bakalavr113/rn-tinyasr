@@ -10,7 +10,7 @@ public class ModuleTest {
     "[[{\"type\":\"commit\",\"words\":[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":1}]}]]";
 
   static final String NO_LANGUAGE = "E_ASR | E_SESSION no such language, only: uk, no-Bokmål 🙂";
-  static final int LOAD = 1, PUSH = 2, NEXT = 3, FINISH = 4, FREE = 5, HEAR = 6;
+  static final int LOAD = 1, PUSH = 2, NEXT = 3, FINISH = 4, FREE = 5, HEAR = 6, DETECT = 7;
 
   // In fake.cpp. hold() stops the next engine call of that kind, held() waits for it, go() ends it.
   static native void hold(int point);
@@ -19,6 +19,7 @@ public class ModuleTest {
   static native int models();
   static native int loads();
   static native int pushes();
+  static native int objects(); // models, files, sessions and detectors that are not freed
   static final java.util.List<Result> results = new java.util.ArrayList<>();
 
   static class Result implements Promise {
@@ -33,9 +34,9 @@ public class ModuleTest {
   }
   static TinyASRModule module() { return new TinyASRModule(new ReactApplicationContext()); }
   static int lastId = 0;
-  static String terms = ""; // of the next calls
+  static String terms = "", paragraphs = ""; // of the next calls
   static Result run(TinyASRModule m, String model, String language, String path, boolean decode) {
-    Result r = new Result(); m.transcribe(model, "vad", language, terms, path, ++lastId, decode, r); return r;
+    Result r = new Result(); m.transcribe(model, "vad", language, terms, paragraphs, path, ++lastId, decode, r); return r;
   }
   static Result run(TinyASRModule m, String model, String language, String pcm) {
     return run(m, model, language, pcm, false);
@@ -44,14 +45,14 @@ public class ModuleTest {
     Result r = new Result(); m.load(++lastId, model, "vad", r); return r;
   }
   static Result begin(TinyASRModule m, int job, String language) {
-    Result r = new Result(); m.begin(job, "model", "vad", language, terms, r); return r;
+    Result r = new Result(); m.begin(job, "model", "vad", language, terms, paragraphs, r); return r;
   }
   static Result begin(TinyASRModule m, int job) { return begin(m, job, "uk"); }
   static Result push(TinyASRModule m, int job, String pcm) { Result r = new Result(); m.push(job, pcm, r); return r; }
   static Result push(TinyASRModule m, int job) { return push(m, job, "AAA="); }
   static Result finish(TinyASRModule m, int job) { Result r = new Result(); m.finish(job, r); return r; }
   static Result listen(TinyASRModule m, int job) {
-    Result r = new Result(); m.listen(job, "model", "vad", "uk", terms, r); return r;
+    Result r = new Result(); m.listen(job, "model", "vad", "uk", terms, paragraphs, r); return r;
   }
   static Result stopListening(TinyASRModule m, int job) {
     Result r = new Result(); m.stopListening(job, r); return r;
@@ -355,6 +356,77 @@ public class ModuleTest {
     expectNoModel();
   }
 
+  static final String LINE = ",{\"text\":\"\\n\\n\",\"start\":1,\"end\":1,\"join\":true}";
+  static String withLine(String json) { return json.replace("}]}]", "}" + LINE + "]}]"); }
+  static void passesParagraphsOn() throws Exception {
+    TinyASRModule m = module();
+    paragraphs = "p 🙂.tpar";
+    for (String path : new String[] {"short.pcm", "long.wav"})
+      expect(withLine(WORDS), run(m, "model", "uk", path, path.endsWith("wav")));
+    expect("true", begin(m, 560));
+    expect(withLine(last(0)), finish(m, 560));
+    Result r = start(m);
+    expect("true", stopListening(m, job));
+    expect(withLine(ended("stopped", 0)), r);
+    for (String bad : new String[] {"bad.tpar", "pipe"}) {
+      String why = "E_ASR | E_MODEL paragraphs file: " + (bad.equals("pipe") ? "not a regular file" : "bad paragraphs");
+      paragraphs = bad;
+      expect(why, run(m, "short.pcm"));
+      expect(why, begin(m, 561));
+      expect(why, listen(m, ++job));
+    }
+    paragraphs = "";
+    expect(WORDS, run(m, "short.pcm"));
+    m.invalidate();
+    expectNoModel();
+  }
+  static Result detect(TinyASRModule m, String detector, String vad, String languages, String path) {
+    Result r = new Result(); m.detect(++lastId, detector, vad, languages, path, path.endsWith("wav"), r); return r;
+  }
+  static Result detect(TinyASRModule m, String path) { return detect(m, "detector", "voice", "no-Bokmål,uk", path); }
+  static void detectsTheLanguage() throws Exception {
+    TinyASRModule m = module();
+    // A minute is enough of 500 seconds. No model is loaded.
+    int loaded = loads();
+    takeEvents();
+    for (String path : new String[] {"long.pcm", "long.wav"})
+      expect("{\"language\":\"no-Bokmål\",\"probability\":0.6000}", detect(m, path));
+    expect("{\"language\":\"no-Bokmål\",\"probability\":0.0100}", detect(m, "запис 🙂.pcm"));
+    expect("null", detect(m, "detector", "voice", "xx", "short.pcm"));
+    check(takeEvents().isEmpty(), "a progress of the detection");
+    state(m, "unloaded");
+    check(loads() == loaded && objects() == 0, "something stayed in memory");
+    for (String path : new String[] {"missing.pcm", "missing.wav", "pipe"}) expect("E_ASR | E_PCM", detect(m, path));
+    expect("E_ASR | E_MODEL detector file: cannot read", detect(m, "missing", "voice", "uk", "short.pcm"));
+    expect("E_ASR | E_MODEL detector file: cannot read", detect(m, "pipe", "voice", "uk", "long.wav"));
+    expect("E_ASR | E_MODEL detector file: not a language detector", detect(m, "bad", "voice", "uk", "long.wav"));
+    expect("E_ASR | E_MODEL vad file: not a Silero VAD", detect(m, "detector", "bad", "uk", "short.pcm"));
+    // One thing at a time, and the model of a language stays.
+    expect("true", load(m, "model"));
+    expect("true", begin(m, 570));
+    expect("E_BUSY | Busy", detect(m, "short.pcm"));
+    expect("true", cancel(m, 570));
+    hold(DETECT);
+    Result cut = detect(m, "long.wav");
+    waitUntilHeld();
+    expect("E_BUSY | Busy", run(m, "short.pcm"));
+    Result gone = cancel(m, lastId - 1);
+    go();
+    expect("E_ASR | E_CANCELLED", cut);
+    expect("true", gone);
+    state(m, "ready");
+    expect(WORDS, run(m, "short.pcm"));
+    hold(DETECT);
+    cut = detect(m, "short.pcm");
+    waitUntilHeld();
+    m.invalidate();
+    go();
+    expect("E_ASR | E_CANCELLED", cut);
+    expectNoModel();
+    for (int i = 0; i < 200 && objects() != 0; i++) Thread.sleep(10);
+    check(objects() == 0, "a detector stayed in memory");
+  }
+
   // server.py answers these.
   static final java.io.File STORE = new java.io.File("no-backup/tinyasr");
   static String read(String file) throws Exception { return java.nio.file.Files.readString(java.nio.file.Path.of(file)).trim(); }
@@ -572,6 +644,8 @@ public class ModuleTest {
     keepsASessionToItself();
     listens();
     passesTermsOn();
+    passesParagraphsOn();
+    detectsTheLanguage();
     downloadsModels();
     sharesAndCancelsDownloads();
     downloadsBesideTheRecognition();

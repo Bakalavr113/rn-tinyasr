@@ -30,21 +30,25 @@ mkdir -p "$new" "$new_vendor"
 
 repository=$(awk '$1 == "repository" {print $2}' "$vendor/ENGINE_VERSION")
 commit=$(awk '$1 == "commit" {print $2}' "$vendor/ENGINE_VERSION")
+models='en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar'
+# All models together take over 1 GB, so only those used here are downloaded.
+only_our_models() {
+  git -C "$engine" sparse-checkout set --no-cone '/*' '!/models/*' $(printf '/models/%s.gz ' $models)
+}
 if [ "$(git -C "$engine" rev-parse HEAD 2>/dev/null || :)" != "$commit" ] || [ ! -d "$engine/.git" ]; then
   mkdir -p "$engine"
   git -C "$engine" init -q
-  # All models together take over 1 GB, so only the two used here are downloaded.
   git -C "$engine" remote remove origin 2>/dev/null || :
   git -C "$engine" remote add origin "$repository"
-  git -C "$engine" sparse-checkout set --no-cone '/*' '!/models/*' \
-    /models/en-ru-uk.tzf.gz /models/silero_vad.onnx.gz
+  only_our_models
   git -C "$engine" fetch -q --depth 1 --filter=blob:none origin "$commit"
   git -C "$engine" checkout -q --force FETCH_HEAD
 fi
 checksums() { (cd "$engine" && awk '$1 == "sha256" {print $2 "  " $3}' "$vendor/ENGINE_VERSION" | shasum -a 256 -c -); }
 if ! checksums; then
   echo "Restoring the pinned files"
-  git -C "$engine" checkout -q HEAD -- include/tinyasr.h models/en-ru-uk.tzf.gz models/silero_vad.onnx.gz
+  only_our_models
+  git -C "$engine" checkout -q HEAD -- include/tinyasr.h include/tinylid.h $(printf 'models/%s.gz ' $models)
   checksums
 fi
 
@@ -89,7 +93,7 @@ if [ "$platform" != android ]; then
   mv "$new_vendor/TinyASR.xcframework" "$framework"
 fi
 
-for name in en-ru-uk.tzf silero_vad.onnx; do
+for name in $models; do
   gunzip -c "$engine/models/$name.gz" > "$new/$name"
   mv "$new/$name" "models/$name"
 done

@@ -15,7 +15,8 @@ const pin = await text('vendor/ENGINE_VERSION');
 const revision = pin.match(/^commit\s+([a-f0-9]{40})$/m)[1];
 const repository = pin.match(/^repository\s+https:\/\/github\.com\/(\S+)$/m)[1];
 const hashes = JSON.parse(await text('scripts/models.json'));
-const vad = pin.match(/^sha256\s+(\w{64})\s+models\/silero_vad\.onnx\.gz$/m)[1];
+// The VAD and the files of downloadExtra().
+const helpers = [...pin.matchAll(/^sha256\s+(\w{64})\s+models\/([\w.]+)\.gz$/gm)].map(([, hash, name]) => [name, hash]);
 const {tree, truncated} = await json(`https://api.github.com/repos/${repository}/git/trees/${revision}?recursive=1`);
 if (truncated) throw Error('Incomplete file list');
 const size = name => {
@@ -24,10 +25,10 @@ const size = name => {
   return file.size;
 };
 
-const archives = [['silero_vad.onnx', vad]], languages = [];
+const archives = helpers, languages = [];
 for (const entry of await json(`https://raw.githubusercontent.com/${repository}/${revision}/models.json`)) {
   const name = entry.model.match(/\/models\/([\w-]+\.tzf)\.gz$/)?.[1];
-  if (!name) continue; // the VAD and the engine's other tools
+  if (!name) continue; // the helpers
   const hash = hashes[name.replace('.tzf', '')];
   if (!hash) throw Error(`No hash for ${name} in scripts/models.json`);
   archives.push([name, hash]);

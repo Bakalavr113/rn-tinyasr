@@ -112,17 +112,19 @@ JAVA(void, load)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, 
   guard(env, at(handle), [&] { at(handle).load(job, utf(env, model), utf(env, vad)); });
 }
 JAVA(jbyteArray, decode)(JNIEnv* env, jobject module, jlong handle, jint job, jbyteArray model, jbyteArray vad,
-                         jbyteArray lang, jbyteArray terms, jbyteArray pcm) {
+                         jbyteArray lang, jbyteArray terms, jbyteArray paragraphs, jbyteArray pcm) {
   return guard(env, at(handle), [&] {
     return bytes(env, at(handle).run(utf(env, model), utf(env, vad), utf(env, lang), utf(env, pcm),
-                                     progress(env, module, at(handle), job), job, utf(env, terms)));
+                                     progress(env, module, at(handle), job), job, utf(env, terms),
+                                     utf(env, paragraphs)));
   });
 }
 // A file that Java decodes: openFile, any number of feed, closeFile. feed returns the recognized share.
 JAVA(void, openFile)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, jbyteArray vad, jbyteArray lang,
-                     jbyteArray terms, jdouble seconds) {
+                     jbyteArray terms, jbyteArray paragraphs, jdouble seconds) {
   guard(env, at(handle), [&] {
-    at(handle).openFile(job, utf(env, model), utf(env, vad), utf(env, lang), seconds, {}, utf(env, terms));
+    at(handle).openFile(job, utf(env, model), utf(env, vad), utf(env, lang), seconds, {}, utf(env, terms),
+                        utf(env, paragraphs));
   });
 }
 JAVA(jdouble, feed)(JNIEnv* env, jclass, jlong handle, jobject buffer, jint offset, jint size, jint rate,
@@ -138,10 +140,27 @@ JAVA(jdouble, feed)(JNIEnv* env, jclass, jlong handle, jobject buffer, jint offs
 JAVA(jbyteArray, closeFile)(JNIEnv* env, jclass, jlong handle) {
   return guard(env, at(handle), [&] { return bytes(env, at(handle).closeFile()); });
 }
-JAVA(void, begin)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, jbyteArray vad, jbyteArray lang,
-                  jbyteArray terms, jboolean microphone) {
+// The same for the language of a file: openDetection, feed while wants, closeDetection. detect reads headerless PCM.
+JAVA(jbyteArray, detect)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray detector, jbyteArray vad,
+                         jbyteArray languages, jbyteArray pcm) {
+  return guard(env, at(handle), [&] {
+    return bytes(env, at(handle).detect(job, utf(env, detector), utf(env, vad), utf(env, languages), utf(env, pcm)));
+  });
+}
+JAVA(void, openDetection)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray detector, jbyteArray vad,
+                          jbyteArray languages) {
   guard(env, at(handle), [&] {
-    at(handle).begin(job, utf(env, model), utf(env, vad), utf(env, lang), utf(env, terms));
+    at(handle).openDetection(job, utf(env, detector), utf(env, vad), utf(env, languages));
+  });
+}
+JAVA(jboolean, wants)(JNIEnv*, jclass, jlong handle) { return at(handle).wants(); }
+JAVA(jbyteArray, closeDetection)(JNIEnv* env, jclass, jlong handle) {
+  return guard(env, at(handle), [&] { return bytes(env, at(handle).closeDetection()); });
+}
+JAVA(void, begin)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, jbyteArray vad, jbyteArray lang,
+                  jbyteArray terms, jbyteArray paragraphs, jboolean microphone) {
+  guard(env, at(handle), [&] {
+    at(handle).begin(job, utf(env, model), utf(env, vad), utf(env, lang), utf(env, terms), utf(env, paragraphs));
     if (microphone) at(handle).capture.begin();
   });
 }
