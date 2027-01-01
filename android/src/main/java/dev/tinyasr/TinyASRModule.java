@@ -1,6 +1,7 @@
 package dev.tinyasr;
 
 import com.facebook.react.bridge.*;
+import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -30,6 +31,7 @@ final class TinyASRModule extends NativeTinyASRSpec {
   private static native void capture(long handle, short[] pcm, int count);
   private static native int live(long handle);
   private static native void discard(long handle);
+  private static native void forget(long handle, byte[] model);
   private static native void load(long handle, int job, byte[] model, byte[] vad);
   private native byte[] decode(long handle, int job, byte[] model, byte[] vad, byte[] lang, byte[] terms, byte[] pcm);
   private static native void openFile(long handle, int job, byte[] model, byte[] vad, byte[] lang, byte[] terms,
@@ -199,9 +201,34 @@ final class TinyASRModule extends NativeTinyASRSpec {
     endCapture((int) id, true, false);
     promise.resolve(true);
   }
+  private File models() { return new File(context.getNoBackupFilesDir(), "tinyasr"); }
+  // Beside the worker. Under the lock, so that invalidate() sees every download that has begun.
+  @Override public synchronized void download(double id, String url, String file, String sha256, double size,
+                                              Promise promise) {
+    if (worker.isShutdown()) { promise.reject("E_ASR", "E_CANCELLED"); return; }
+    int job = (int) id;
+    ModelStore.download(models(), this, job, url, file, sha256, size, new ModelStore.Listener() {
+      @Override public void progress(double share) { tell(job, "progress", share, 0, "[]"); }
+      @Override public void done(String path, String error) {
+        if (error == null) promise.resolve(path); else promise.reject("E_ASR", error);
+      }
+    });
+  }
+  @Override public void downloaded(String file, Promise promise) {
+    try { promise.resolve(ModelStore.path(models(), file)); }
+    catch (Exception e) { promise.reject("E_ASR", e.getMessage(), e); }
+  }
+  @Override public void deleteDownloaded(String file, Promise promise) {
+    submit(0, promise, () -> {
+      String path = ModelStore.delete(models(), file);
+      if (handle != 0) forget(handle, utf(path));
+      return true;
+    });
+  }
   // Never busy. Settles when nothing of the work is left.
   @Override public void cancel(double id, Promise promise) {
     int job = (int) id;
+    if (ModelStore.cancel(this, job)) { promise.resolve(true); return; }
     synchronized (this) {
       if (cancelled.size() == 64) cancelled.remove();
       cancelled.add(job);
@@ -229,6 +256,7 @@ final class TinyASRModule extends NativeTinyASRSpec {
       }
     } finally {
       worker.shutdown();
+      ModelStore.cancelAll(this);
       super.invalidate();
     }
   }

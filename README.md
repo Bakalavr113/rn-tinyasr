@@ -1,17 +1,18 @@
 # rn-tinyasr
 
-Speech recognition on the device for React Native. No server, no API key, no network at run time.
+Speech recognition on the device for React Native. No server for your audio, no API key. The network is used for one thing: `downloadModel()`, if you call it.
 
 - Files: WAV, M4A, MP3 or raw PCM, with progress and cancel
 - The microphone, with partial and final words
 - Your own audio stream, pushed from JavaScript
 - Start and end time of every word
 - Names and rare words you expect, as hints
+- Models for [94 language codes](#models), downloaded in the app or shipped with it
 - iOS and Android through one API; the engine comes compiled, so you do not need Rust
 
 Not to be confused with `react-native-tinyasr` on npm, a separate project by another author on the same engine.
 
-The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). The default model knows English, Russian and Ukrainian and takes 39 MB; [37 others](#models) cover about 70 more languages.
+The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). One model knows English, Russian and Ukrainian and takes 39 MB; [36 others](#models) cover about 70 more languages.
 
 > **Status: early.** Files and pushed audio are tested on an iPhone 14 Pro, an iOS simulator and an Android emulator. Live speech, and leaving the app during a recording, were tried by hand on the iPhone. Not tried yet: a physical Android phone, and calls or headphones during a recording. See [Platforms](#platforms).
 
@@ -21,7 +22,6 @@ You need React Native 0.80 or newer with the New Architecture.
 
 ```sh
 npm install rn-tinyasr
-npx tinyasr-models assets/models    # downloads the pinned model and VAD, checks their SHA-256
 npx pod-install                     # iOS without Expo
 ```
 
@@ -35,21 +35,26 @@ reactNativeArchitectures=arm64-v8a,x86_64
 
 Microphone only: add `NSMicrophoneUsageDescription` to `Info.plist` and `android.permission.RECORD_AUDIO` to `AndroidManifest.xml`. The library does not add them for you, because an app that only reads files needs neither.
 
+`downloadModel()` needs `android.permission.INTERNET`. The templates of React Native and Expo have it already; the library does not add it.
+
 ## Quick start
 
 ```ts
-import {transcribe} from 'rn-tinyasr';
+import {downloadModel, transcribe} from 'rn-tinyasr';
 
+const files = await downloadModel('uk', progress => setProgress(progress)); // 35 MB, only the first time
 const words = await transcribe({
-  model: 'file:///path/to/en-ru-uk.tzf',
-  vad: 'file:///path/to/silero_vad.onnx',
+  ...files,
   language: 'uk',
-  audio: 'file:///path/to/voice.m4a',
+  audio: 'file:///path/to/recording.m4a',
+  onProgress: share => setShare(share),
 });
-console.log(words.map(w => (w.join ? '' : ' ') + w.text).join('').trim());
+console.log(words); // [{text: 'Добрий', start: 0.1, end: 0.5}, ...]
 ```
 
-Files are on the device: `file://` URIs or absolute paths. On Android `audio` may also be a `content://` URI, as file pickers return. Some cloud providers stream the file instead of opening it, which fails with `E_PCM`, or download it first, which `signal` cannot interrupt: copy such files into the app before. See [Models](#models) for how to get them there.
+To ship the model inside the app instead, without any network, see [Bundle a model](#bundle-a-model-with-the-app).
+
+Recordings are on the device: `file://` URIs or absolute paths. On Android `audio` may also be a `content://` URI, as file pickers return. Some cloud providers stream the file instead of opening it, which fails with `E_PCM`, or download it first, which `signal` cannot interrupt: copy such files into the app before.
 
 ## The microphone
 
@@ -108,6 +113,10 @@ await transcribe({model, vad, language: 'uk', audio, terms: ['Ковальчук
 | `createSession({model, vad, language, terms?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{push, finish, cancel}>` |
 | `startListening({model, vad, language, terms?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{stop, cancel, done}>` |
 | `loadModel({model, vad, signal?})` | Loads ahead of the first use; optional |
+| `downloadModel(language, onProgress?, {signal, baseUrl}?)` | `Promise<{model, vad}>` |
+| `getDownloadedModel(language)` | The same files, or `null`. No network |
+| `deleteModel(language)` | Deletes the model file, keeps the VAD |
+| `getSupportedLanguages()` | The codes for these three |
 | `getModelState()` | `'unloaded' \| 'loading' \| 'ready'` |
 | `release()` | Frees the model |
 
@@ -125,8 +134,8 @@ Every rejection is a `TinyASRError`. `code` is `E_BUSY` or `E_ASR`; `reason` say
 
 | `reason` | Meaning |
 |---|---|
-| `E_ARGUMENT` | A path, language, list of terms or sample array that cannot be right |
-| `E_BUSY` | Another transcription, session or recording is running |
+| `E_ARGUMENT` | A path, language, URL, list of terms or sample array that cannot be right |
+| `E_BUSY` | Another transcription, session or recording is running, or the model to delete is being downloaded |
 | `E_CANCELLED` | By `cancel()`, an `AbortSignal` or a reload of the app |
 | `E_MODEL` | The model or VAD file is missing, damaged, of another version, or the VAD is over 16 MiB |
 | `E_PCM` | The recording is missing, empty or in a format that cannot be read |
@@ -136,6 +145,9 @@ Every rejection is a `TinyASRError`. `code` is `E_BUSY` or `E_ASR`; `reason` say
 | `E_OVERFLOW` | Samples are pushed faster than they are recognized |
 | `E_PERMISSION` | The user or the app's configuration does not allow the microphone |
 | `E_MICROPHONE` | The microphone cannot start, for example during a call |
+| `E_NETWORK` | No connection, one that broke or was silent for a minute, or an answer other than 200 |
+| `E_CHECKSUM` | The server sent another file than the pinned one |
+| `E_STORAGE` | A model cannot be written or deleted, for example for lack of space |
 | `E_UNKNOWN` | Anything else |
 
 ## Expo
@@ -156,15 +168,37 @@ Use a [development build](https://docs.expo.dev/develop/development-builds/intro
 
 ## Models
 
-`npx tinyasr-models [folder] [model or language ...]` downloads models and `silero_vad.onnx` from the engine's pinned revision and checks them:
+A model is about 35 MB to download and 40 MB on the device, and knows one to seven languages. The engine's authors publish [error rates for every language](https://dkaraush.github.io/tinyasr/benchmark.html). We have measured only Ukrainian.
+
+### Download in the app
+
+```ts
+import {deleteModel, downloadModel, getDownloadedModel, getSupportedLanguages} from 'rn-tinyasr';
+
+const controller = new AbortController();
+const files = await getDownloadedModel('fr')
+  ?? await downloadModel('fr', (progress, totalBytes) => show(progress, totalBytes), {signal: controller.signal});
+await deleteModel('fr');
+```
+
+- It is the only function that uses the network, and only when you call it. It asks nobody: on mobile data, ask the user first.
+- The model and the VAD come from the pinned TinyASR commit on GitHub. Each archive is checked against the SHA-256 in this package before it is unpacked. `progress` covers both, from 0 to 1.
+- Files that are already complete are returned without a network. They stay in the app's private folder, outside of backups, until you delete them or the user removes the app.
+- Recognition with another model goes on meanwhile. Two calls for the same file share one download, from the server of the first.
+- After an error, a cancel or a reload nothing unfinished is left. The next call starts from the beginning. Keep the app open: in the background the system may end the download with `E_NETWORK`.
+- **Deleting `uk` also removes `en` and `ru`**, because one file knows all three. `deleteModel()` rejects with `E_BUSY` while the engine works, and frees the model if it is loaded.
+- `language` is one of `getSupportedLanguages()`. Some languages have several codes, such as `uz-Latn` and `uz-Cyrl`; an unknown code rejects with `E_ARGUMENT` and names the closest ones. Use the same code in `transcribe()`.
+- `baseUrl` is a folder on your own server with the same archives, for example `https://cdn.example/asr` with `en-ru-uk.tzf.gz` and `silero_vad.onnx.gz` in it. Serve them as they are, over HTTPS and without `Content-Encoding`. For many users this is better than GitHub, which may limit requests.
+
+### Bundle a model with the app
+
+`npx tinyasr-models [folder] [model or language ...]` downloads models and `silero_vad.onnx` from the same revision and checks them:
 
 ```sh
 npx tinyasr-models assets/models             # en-ru-uk
 npx tinyasr-models assets/models fr-de ja    # these two instead
 npx tinyasr-models --list                    # all 38; a name is the languages the model knows
 ```
-
-A model is about 40 MB in the app. The engine's authors publish [error rates for every language](https://dkaraush.github.io/tinyasr/benchmark.html). We have measured only Ukrainian. If a `language` has several variants, as `uz` does, the exact code such as `uz-Cyrl` picks one; a wrong code fails with an `E_SESSION` that lists the right ones.
 
 The command keeps complete files and restores damaged ones from its cache, `.tinyasr-cache` in the same folder. Add the folder to `.gitignore`, and run the command in CI before you build.
 
@@ -186,7 +220,7 @@ const model = await uriOf(require('./assets/models/en-ru-uk.tzf'));
 const vad = await uriOf(require('./assets/models/silero_vad.onnx'));
 ```
 
-You can also download a model in your app and pass its path. Any uncompressed `.tzf` for the same engine revision works. Load only files you trust, and call `release()` before you overwrite one.
+Any other uncompressed `.tzf` for the same engine revision works too. Load only files you trust, and call `release()` before you overwrite one.
 
 The model stays in memory after the first call. Call `release()` when you do not need it for a while.
 
@@ -230,6 +264,7 @@ It reports the median and 95th percentile, compares the first and second half of
 
 - **`TurboModuleRegistry … 'TinyASR' could not be found`**: rebuild the native app; Expo Go cannot work.
 - **`E_MODEL`**: check that the path is right, and that the file is not still compressed (`.gz`).
+- **`E_NETWORK` from `downloadModel()`**: the message may name the HTTP status. Android needs the `INTERNET` permission, and both systems refuse plain `http://`.
 - **`E_SESSION` at once**: the model does not have this `language`.
 - **`E_PCM` with an MP3 or M4A**: pass it as `audio`, not `pcm`. Files protected by DRM cannot be read.
 - **`has no engine for …` from Gradle**: set `reactNativeArchitectures=arm64-v8a,x86_64`.
@@ -240,15 +275,16 @@ It reports the median and 95th percentile, compares the first and second half of
 
 ```
 src/            JavaScript API and the Codegen spec
-ios/, android/  TurboModules, audio decoders, microphones
+ios/, android/  TurboModules, audio decoders, microphones, downloaded models
 cpp/Engine.hpp  shared C++: everything about recognition
 vendor/         TinyASR, compiled from the commit in ENGINE_VERSION
 ```
 
 - One worker thread per module owns the engine. Nothing is recognized on the JavaScript or main thread.
+- Downloads run beside it. They go to a `.part` file in pieces, and get their name only when they are checked and unpacked.
 - Files are read and decoded in pieces, so their length does not matter for memory.
 - The microphone writes to a ring buffer; the worker reads from it. When 30 seconds bring no new words, the engine's session is replaced, so silence does not fill the memory.
-- A reload of the app cancels the work, closes the microphone and frees the model.
+- A reload of the app cancels the work and the downloads, closes the microphone and frees the model.
 - Nothing logs audio, words or paths.
 
 To build the engine yourself, see [example/README.md](https://github.com/Bakalavr113/rn-tinyasr/blob/main/example/README.md).

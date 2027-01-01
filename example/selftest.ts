@@ -1,7 +1,8 @@
 import {File, Paths} from 'expo-file-system';
 import {Platform} from 'react-native';
 import {
-  createSession, getModelState, loadModel, release, transcribe, TinyASRError, type ErrorReason, type ModelFiles, type Word,
+  createSession, deleteModel, downloadModel, getDownloadedModel, getModelState, loadModel, release, transcribe, TinyASRError,
+  type ErrorReason, type ModelFiles, type Word,
 } from 'rn-tinyasr';
 
 type Options = ModelFiles & {pcm: string; samples: Int16Array; language: string};
@@ -25,14 +26,65 @@ function stereoWav(samples: Int16Array) {
   return new Uint8Array(pcm.buffer);
 }
 
-/** The public API with the real engine, inside a real app. Returns the names of what passed; throws at a failure. */
-export async function selftest({pcm, samples, ...options}: Options) {
-  const {language, ...files} = options;
+function tests() {
   const passed: string[] = [];
   const test = async (name: string, work: () => Promise<void>) => {
     try { await work(); } catch (e) { throw Error(`${name}: ${(e as Error).message}`); }
     passed.push(name);
   };
+  return {passed, test};
+}
+
+/** downloadModel() with the real server: about 70 MB. Deletes the downloaded Ukrainian model. */
+export async function downloadtest({pcm, ...options}: Options) {
+  const {language} = options;
+  const {passed, test} = tests();
+  const expected = text(await transcribe({...options, pcm}));
+  await release();
+  await deleteModel(language);
+  await test('cancel', async () => {
+    const controller = new AbortController();
+    const work = downloadModel(language, share => { if (share > 0.1) controller.abort(); }, {signal: controller.signal});
+    await fails('E_CANCELLED', work);
+    check(await getDownloadedModel(language) === null, 'a cancelled file was kept');
+  });
+  await test('download while recognizing', async () => {
+    const seen: number[] = [];
+    let bytes = 0, ready = false, recognized = 0;
+    const work = downloadModel(language, (share, total) => { seen.push(share); bytes = total; });
+    const ended = work.then(() => { ready = true; }, () => { ready = true; });
+    while (!ready) { check(text(await transcribe({...options, pcm})) === expected, 'other words meanwhile'); recognized++; }
+    await ended;
+    const files = await work;
+    check(recognized > 1 && bytes > 30e6, `recognized ${recognized} times, ${bytes} bytes`);
+    check(seen.at(-1) === 1 && seen.every((p, i) => p > (seen[i - 1] ?? -1)), 'progress ' + seen);
+    check(text(await transcribe({...files, language, pcm})) === expected, 'other words with the downloaded model');
+  });
+  await test('kept file', async () => {
+    const start = performance.now();
+    const again = await downloadModel(language, undefined, {baseUrl: 'https://nobody.invalid'});
+    const found = await getDownloadedModel(language);
+    check(found?.model === again.model && found.vad === again.vad && performance.now() - start < 1000, 'not reused');
+  });
+  await test('failures', async () => {
+    await fails('E_NETWORK', downloadModel('fr', undefined, {baseUrl: 'https://nobody.invalid'}));
+    await fails('E_NETWORK', downloadModel('fr', undefined, {baseUrl: 'https://raw.githubusercontent.com/dkaraush/none'}));
+    await fails('E_ARGUMENT', downloadModel('xx'));
+  });
+  await test('delete', async () => {
+    const session = await createSession(options);
+    await fails('E_BUSY', deleteModel(language));
+    await session.cancel();
+    await deleteModel(language);
+    check(await getDownloadedModel(language) === null, 'still there');
+  });
+  return passed;
+}
+
+/** The public API with the real engine, inside a real app. Returns the names of what passed; throws at a failure. */
+export async function selftest({pcm, samples, ...options}: Options) {
+  const {language, ...files} = options;
+  const {passed, test} = tests();
   const expected = text(await transcribe({...options, pcm}));
   check(expected.length > 0, 'no words');
 

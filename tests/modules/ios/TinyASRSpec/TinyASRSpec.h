@@ -27,6 +27,10 @@ struct NativeTinyASRSpecJSI : TurboModule { NativeTinyASRSpecJSI(const ObjCTurbo
        resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)stopListening:(double)id resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)cancel:(double)id resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)download:(double)id url:(NSString *)url file:(NSString *)file sha256:(NSString *)sha256 size:(double)size
+         resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)downloaded:(NSString *)file resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)deleteDownloaded:(NSString *)file resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 @end
 @interface NativeTinyASRSpecBase : NSObject
 - (void)emitOnEvent:(NSDictionary *)value;  // main.mm collects the events

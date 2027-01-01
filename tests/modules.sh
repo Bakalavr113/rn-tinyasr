@@ -5,8 +5,11 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 here=$root/tests/modules
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+server=
+trap '[ -z "$server" ] || kill "$server"; wait "$server" 2>/dev/null || :; rm -rf "$tmp"' EXIT
 cd "$tmp"
+python3 "$here/server.py" & server=$!
+i=0; until [ -f port ]; do i=$((i + 1)); [ $i -lt 100 ] || { echo "no server"; exit 1; }; sleep 0.1; done
 head -c 32000 /dev/zero > short.pcm
 head -c 16000000 /dev/zero > long.pcm  # 500 pushes if nothing stops it
 cp short.pcm "запис 🙂.pcm"
@@ -43,14 +46,15 @@ if [ -f "$jni/jni.h" ] && "${java}javac" -version >/dev/null 2>&1; then
   c++ -std=c++17 $flags -shared -fPIC -pthread -I"$jni" -I"$jni/linux" -I"$jni/darwin" \
     "$root/android/bridge.cpp" "$here/fake.cpp" -o "$lib"
   "${java}javac" -encoding UTF-8 -d classes $(find "$here/java" -name '*.java') \
-    "$root/android/src/main/java/dev/tinyasr/TinyASRModule.java"
+    "$root/android/src/main/java/dev/tinyasr/TinyASRModule.java" "$root/android/src/main/java/dev/tinyasr/ModelStore.java"
   "${java}java" -Xcheck:jni -Djava.library.path=. -cp classes dev.tinyasr.ModuleTest > java.out 2> java.err ||
     { cat java.out java.err; exit 1; }
   # The parts that need Android are only compiled; the module runs with stand-ins for them.
   android=$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)
   if [ -n "$android" ]; then
     "${java}javac" -encoding UTF-8 -Xlint:-options -d real --release 11 -cp "$android" \
-      "$root"/android/src/main/java/dev/tinyasr/AudioDecoder.java "$root"/android/src/main/java/dev/tinyasr/Microphone.java
+      "$root"/android/src/main/java/dev/tinyasr/AudioDecoder.java "$root"/android/src/main/java/dev/tinyasr/Microphone.java \
+      "$root"/android/src/main/java/dev/tinyasr/ModelStore.java
   else
     echo "SKIPPED android decoder and microphone: needs the Android SDK"
   fi
@@ -63,9 +67,10 @@ fi
 
 if [ "$(uname)" = Darwin ]; then
   c++ -std=c++20 -fobjc-arc $flags -fsanitize=thread -I"$here/ios" -I"$root/ios" \
-    "$root/ios/RNTinyASR.mm" "$here/ios/main.mm" "$here/fake.cpp" -framework Foundation \
-    -framework AudioToolbox -o ios
-  ./ios > ios.out
+    "$root/ios/RNTinyASR.mm" "$root/ios/ModelStore.mm" "$here/ios/main.mm" "$here/fake.cpp" -framework Foundation \
+    -framework AudioToolbox -lz -o ios
+  mkdir home
+  CFFIXED_USER_HOME=$tmp/home ./ios > ios.out
   grep -qx "ios module: all cases ran" ios.out || { echo "ios test ended early"; exit 1; }
   echo "Passed ios module"
   # The left channel is silent: the system's own mix keeps only that one.

@@ -15,6 +15,7 @@ Pod::Spec.new do |s|
   s.source = { :git => 'https://github.com/Bakalavr113/rn-tinyasr.git', :tag => "v#{s.version}" }
   s.platform = :ios, '15.6'
   s.frameworks = 'AudioToolbox', 'AVFoundation', 'UIKit'
+  s.libraries = 'z'
   s.source_files = 'ios/*.{h,hpp,mm}', 'cpp/*.hpp', 'vendor/include/*.h'
   # C++: an umbrella header with these would not compile.
   s.private_header_files = 'ios/*.{h,hpp}', 'cpp/*.hpp', 'vendor/include/*.h'

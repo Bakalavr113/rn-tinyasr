@@ -180,6 +180,18 @@ static void reloadsOnlyWhenAPathChanges() {
   }
   assert(fake.loads == 4 && fake.frees == 4);
 }
+static void forgetsOnlyTheNamedModel() {
+  fake = {};
+  tiny::Engine e;
+  e.forget("");
+  run(e);
+  e.forget("b");
+  assert(fake.frees == 0);
+  e.forget("a");
+  assert(fake.frees == 1 && std::string(e.state()) == "unloaded");
+  run(e);
+  assert(fake.loads == 2);
+}
 static void reportsProgress() {
   fake = {};
   tiny::Engine e;
@@ -634,6 +646,7 @@ int main() {
   listensForTermsWithAWiderBeam();
   readsRecordingsOfAnyLength();
   reloadsOnlyWhenAPathChanges();
+  forgetsOnlyTheNamedModel();
   reportsProgress();
   stopsWhenAskedAndKeepsTheModel();
   refusesAllWorkOnceStopped();
