@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Engine: TinyASR caecfc0. Live drafts of its Zapformer models, such as Greek, Georgian or Vietnamese, no longer contain words guessed from an unfinished piece of audio. Final words and the model files stay the same.
+
 ## 0.2.0 (2026-12-31)
 
 - `terms`: names and rare words to expect, for files, pushed audio and the microphone.
