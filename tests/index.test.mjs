@@ -16,13 +16,14 @@ const stubs = {
   './NativeTinyASR': module('export default globalThis.tinyasrNative'),
   './microphone': module('export const mayRecord = async () => globalThis.tinyasrNative.allowed'),
 };
-// Metro finds "./errors" without its extension; Node does not.
+// Metro finds "./errors" and "./catalog" without an extension; Node does not.
 register(module(`
   const stubs = ${JSON.stringify(stubs)};
   export const resolve = (name, context, next) => stubs[name]
-    ? {url: stubs[name], shortCircuit: true} : next(name === './errors' ? './errors.ts' : name, context);`));
-const {transcribe, release, loadModel, getModelState, createSession, startListening, TinyASRError} =
-  await import('../src/index.ts');
+    ? {url: stubs[name], shortCircuit: true} : next(['./errors', './catalog'].includes(name) ? name + '.ts' : name, context);`));
+const {transcribe, release, loadModel, getModelState, createSession, startListening, TinyASRError,
+  downloadModel, getDownloadedModel, deleteModel, getSupportedLanguages} = await import('../src/index.ts');
+const {archives, languages, revision} = await import('../src/catalog.ts');
 const emit = event => { for (const listener of [...listeners]) listener({progress: 0, batches: '[]', ...event}); };
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
@@ -298,4 +299,130 @@ test('an error in a callback does not end the recognition', async t => {
   await s.push(new Int16Array(1));
   assert.throws(later.mock.calls[0].arguments[0], /of the app/);  // thrown where the app sees it
   assert.deepEqual(texts(await s.finish()), ['a', '.']);
+});
+
+// A native store that finishes, fails or tells progress when the test says so.
+function store() {
+  native.calls.length = 0;
+  const jobs = {};
+  native.download = (id, url, file, sha256, size) => {
+    native.calls.push(['download', url, file, sha256, size]);
+    return new Promise((resolve, reject) => {
+      jobs[file.split('-')[0].split('.')[0]] = {id, resolve: () => resolve('/store/' + file), reject};
+    });
+  };
+  return jobs;
+}
+const asked = name => native.calls.filter(c => c[0] === name);
+test('downloads a model and the VAD and tells the progress of both as one', async () => {
+  const jobs = store();
+  const {size} = archives['en-ru-uk.tzf'], vad = archives['silero_vad.onnx'].size;
+  const seen = [];
+  const work = downloadModel('uk', (share, total) => seen.push([share, total]));
+  await settle();
+  const from = `https://raw.githubusercontent.com/dkaraush/tinyasr/${revision}/models`;
+  const sha = archives['en-ru-uk.tzf'].sha256;
+  assert.deepEqual(asked('download')[0], ['download', from + '/en-ru-uk.tzf.gz', `en-ru-uk-${sha.slice(0, 12)}.tzf`, sha, size]);
+  assert.equal(asked('download')[1][1], from + '/silero_vad.onnx.gz');
+  emit({id: jobs.en.id, type: 'progress', progress: 0.5});
+  emit({id: jobs.silero_vad.id, type: 'progress', progress: 1});
+  emit({id: 1, type: 'progress', progress: 0.9});
+  emit({id: jobs.en.id, type: 'progress', progress: 1});
+  jobs.silero_vad.resolve();
+  await settle();
+  assert.ok(seen.every(([share, total], i) => total === size + vad && share < 1 && share > (seen[i - 1]?.[0] ?? -1)));
+  assert.ok(Math.abs(seen[0][0] - size / 2 / (size + vad)) < 1e-9);
+  assert.ok(seen.at(-1)[0] > 0.98);
+  jobs.en.resolve();
+  assert.deepEqual(await work, {model: `/store/en-ru-uk-${sha.slice(0, 12)}.tzf`,
+    vad: `/store/silero_vad-${archives['silero_vad.onnx'].sha256.slice(0, 12)}.onnx`});
+  assert.deepEqual(seen.at(-1), [1, size + vad]);  // only once both files are ready
+  assert.equal(listeners.size, 0);
+});
+test('downloads from another server with the same hashes', async () => {
+  const jobs = store();
+  const work = downloadModel('fr', undefined, {baseUrl: 'https://cdn.example/asr/'});
+  await settle();
+  assert.deepEqual(asked('download').map(c => c[1]), ['https://cdn.example/asr/fr-de.tzf.gz', 'https://cdn.example/asr/silero_vad.onnx.gz']);
+  assert.equal(asked('download')[0][3], archives['fr-de.tzf'].sha256);
+  for (const job of Object.values(jobs)) job.resolve();
+  await work;
+  for (const baseUrl of ['', '/models', 'file:///models', 'https://', 'https://a b', 'https://a:80a/x', 'https://a/моделі', 5])
+    await rejects(downloadModel('fr', undefined, {baseUrl}), 'E_ARGUMENT');
+  assert.equal(asked('download').length, 2);
+});
+test('a failed file ends the download of the other one, and the first reason counts', async () => {
+  const jobs = store();
+  native.cancel = async id => { native.calls.push(['cancel', id]); if (id === jobs.en.id) jobs.en.reject(Error('E_CANCELLED')); return true; };
+  const work = downloadModel('uk', () => {});
+  await settle();
+  jobs.silero_vad.reject(Error('E_NETWORK HTTP 404'));
+  await rejects(work, 'E_NETWORK');
+  assert.deepEqual(asked('cancel'), [['cancel', jobs.en.id]]);
+  assert.equal(listeners.size, 0);
+  for (const reason of ['E_CHECKSUM', 'E_STORAGE']) {
+    const next = downloadModel('uk');
+    await settle();
+    jobs.silero_vad.reject(Error(reason + ' why'));
+    await rejects(next, reason);
+  }
+});
+test('an abort cancels both files and ends the callbacks', async () => {
+  const jobs = store();
+  native.cancel = async id => {
+    native.calls.push(['cancel', id]);
+    for (const job of Object.values(jobs)) if (job.id === id) job.reject(Error('E_CANCELLED'));
+    return true;
+  };
+  const controller = new AbortController();
+  const work = downloadModel('uk', () => assert.fail('late progress'), {signal: controller.signal});
+  const failed = rejects(work, 'E_CANCELLED');
+  await settle();
+  controller.abort();
+  emit({id: jobs.en.id, type: 'progress', progress: 0.5});
+  await failed;
+  assert.deepEqual(new Set(asked('cancel').map(c => c[1])), new Set([jobs.en.id, jobs.silero_vad.id]));
+  await rejects(downloadModel('uk', undefined, {signal: controller.signal}), 'E_CANCELLED');
+  assert.equal(asked('download').length, 2);
+});
+test('finds and deletes a downloaded model, and keeps the VAD', async () => {
+  const there = new Set();
+  native.calls.length = 0;
+  native.downloaded = async file => there.has(file.split('-')[0]) ? '/store/' + file : '';
+  native.deleteDownloaded = async file => { native.calls.push(['delete', file]); return true; };
+  assert.equal(await getDownloadedModel('uk'), null);
+  there.add('en');
+  assert.equal(await getDownloadedModel('uk'), null);
+  there.add('silero_vad');
+  const files = await getDownloadedModel('uk');
+  assert.match(files.model, /^\/store\/en-ru-uk-[0-9a-f]{12}\.tzf$/);
+  assert.match(files.vad, /^\/store\/silero_vad-[0-9a-f]{12}\.onnx$/);
+  assert.equal(await deleteModel('uk'), undefined);
+  assert.deepEqual(asked('delete').map(c => c[1]), [files.model.slice(7)]);
+  native.deleteDownloaded = async () => { throw Object.assign(Error('Busy'), {code: 'E_BUSY'}); };
+  await rejects(deleteModel('uk'), 'E_BUSY');
+  native.deleteDownloaded = async () => { throw Error('E_BUSY The model is being downloaded'); };
+  await rejects(deleteModel('uk'), 'E_BUSY');
+});
+test('names the closest languages for one it does not know', async () => {
+  native.calls.length = 0;
+  for (const [code, close] of [['uk-UA', 'uk'], ['UK', 'uk'], ['no', 'no-Bokmål, no-Nynorsk'],
+    ['uz', 'uz-Latn, uz-Latin-Russian, uz-Cyrl'], ['ua', 'uk, ur, uz-Latn, uz-Latin-Russian, uz-Cyrl']])
+    for (const call of [downloadModel, getDownloadedModel, deleteModel])
+      await assert.rejects(call(code), e => {
+        assert.equal(e.reason, 'E_ARGUMENT');
+        assert.deepEqual(e.message.split('Closest: ')[1].split(', ').sort(), close.split(', ').sort());
+        return true;
+      });
+  for (const code of ['', undefined, 5, 'toString', '__proto__', 'silero-vad', 'tinylid'])
+    await rejects(downloadModel(code), 'E_ARGUMENT');
+  assert.deepEqual(native.calls, []);
+});
+test('lists the languages, each with a model', () => {
+  const all = getSupportedLanguages();
+  assert.ok(all.length > 70 && ['uk', 'en', 'uz-Cyrl', 'no-Bokmål'].every(code => all.includes(code)));
+  assert.deepEqual(all, [...all].sort());
+  for (const code of all) assert.ok(archives[languages[code]], code);
+  all.length = 0;
+  assert.ok(getSupportedLanguages().length > 70);
 });

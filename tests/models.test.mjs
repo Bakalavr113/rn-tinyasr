@@ -70,3 +70,21 @@ test('explains itself', () => {
   assert.match(execFileSync(process.execPath, [script, '--help']).toString(), /Usage: tinyasr-models/);
   assert.throws(() => execFileSync(process.execPath, [script, '--other'], {stdio: 'pipe'}), {status: 2});
 });
+test('the catalog of the app names the same files as the command and the engine', async () => {
+  const {archives, languages, revision} = await import('../src/catalog.ts');
+  const pin = await readFile(new URL('../vendor/ENGINE_VERSION', import.meta.url), 'utf8');
+  assert.equal(revision, pin.match(/^commit\s+(\w+)$/m)[1]);
+  const pinned = Object.fromEntries([...pin.matchAll(/^sha256\s+(\w+)\s+models\/(.+)\.gz$/gm)].map(m => [m[2], m[1]]));
+  const models = JSON.parse(await readFile(new URL('../scripts/models.json', import.meta.url), 'utf8'));
+  const {'silero_vad.onnx': vad, ...files} = archives;
+  assert.equal(vad.sha256, pinned['silero_vad.onnx']);
+  assert.equal(files['en-ru-uk.tzf'].sha256, pinned['en-ru-uk.tzf']);
+  for (const [name, {sha256, size}] of Object.entries(files)) {
+    assert.equal(sha256, models[name.replace('.tzf', '')], name);
+    assert.ok(size > 25e6 && size < 50e6, name);
+  }
+  assert.deepEqual(new Set(Object.values(languages)), new Set(Object.keys(files)));
+  // Several models know these: the file name alone would not tell.
+  assert.deepEqual(['en', 'pt', 'fa', 'bn', 'km', 'uz-Cyrl'].map(code => languages[code]),
+    ['en-ru-uk.tzf', 'en-es-it-pt.tzf', 'fa.tzf', 'bn.tzf', 'en-km.tzf', 'uz.tzf']);
+});

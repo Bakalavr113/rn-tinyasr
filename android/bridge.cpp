@@ -105,6 +105,9 @@ JAVA(void, capture)(JNIEnv* env, jclass, jlong handle, jshortArray pcm, jint cou
 // The rest: on the worker only.
 JAVA(jint, live)(JNIEnv*, jclass, jlong handle) { return at(handle).live(); }
 JAVA(void, discard)(JNIEnv*, jclass, jlong handle) { at(handle).discard(); }
+JAVA(void, forget)(JNIEnv* env, jclass, jlong handle, jbyteArray model) {
+  guard(env, at(handle), [&] { at(handle).forget(utf(env, model)); });
+}
 JAVA(void, load)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, jbyteArray vad) {
   guard(env, at(handle), [&] { at(handle).load(job, utf(env, model), utf(env, vad)); });
 }

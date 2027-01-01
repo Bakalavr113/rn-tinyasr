@@ -26,5 +26,13 @@ export interface Spec extends TurboModule {
   listen(id: number, model: string, vad: string, language: string, terms: string): Promise<string>;
   stopListening(id: number): Promise<boolean>;
   cancel(id: number): Promise<boolean>;
+
+  // Downloaded models, beside the recognition: none of these waits for the engine, except deleteDownloaded.
+  // `file` is the name to keep the unpacked file under; `sha256` and `size` are of the .gz archive at `url`.
+  // Resolves with the path, at once if the file is there. Tells the share of the archive as 'progress'.
+  download(id: number, url: string, file: string, sha256: string, size: number): Promise<string>;
+  downloaded(file: string): Promise<string>; // its path; "": not there
+  // Needs a free engine and frees the model if it is the loaded one.
+  deleteDownloaded(file: string): Promise<boolean>;
 }
 export default TurboModuleRegistry.getEnforcing<Spec>('TinyASR');

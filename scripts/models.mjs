@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Downloads the pinned model files at build time. React Native never imports it: the app makes no requests.
+// Downloads the pinned model files at build time, for apps that ship them. Apps that do not use downloadModel().
 import {readFile, writeFile, mkdir, rename, mkdtemp, rm} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {join, resolve} from 'node:path';

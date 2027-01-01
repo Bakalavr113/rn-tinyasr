@@ -10,8 +10,9 @@ table says what was tested.
 - `cpp/Engine.hpp` shared engine wrapper; all recognition logic belongs here.
   `CaptureBuffer.hpp` holds microphone audio, `Resampler.hpp` converts files
 - `android/` Java TurboModule and JNI bridge; `ios/` Objective-C++ TurboModule;
-  each with its audio decoder and microphone
-- `scripts/` model download for users and the checked npm archive
+  each with its audio decoder, microphone and
+  store of downloaded models
+- `scripts/` model download for users, the generator of `src/catalog.ts` and the checked npm archive
 - `example/` Expo app with a self test and a benchmark
 - `vendor/` pinned TinyASR C API; never edit the header by hand
 
@@ -34,7 +35,9 @@ unexecuted check as passed.
 - The microphone opens only after an explicit user action, never from a script or
   a link, and closes on stop, cancel, interruption, background and reload.
 - Android and iOS expose the same methods, error codes and results.
-- Runtime code makes no network calls and never logs audio, transcripts or paths.
+- Runtime code makes no network calls except `downloadModel()`, which the app calls explicitly. It never logs audio,
+  transcripts or paths.
+- Downloads never use the engine worker or set busy. A file under its own name is complete and was verified.
 
 ## Changes
 - Bug fix: add a test that fails first.

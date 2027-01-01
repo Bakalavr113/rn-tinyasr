@@ -433,8 +433,202 @@ static void listens() {
   expectNoModel();
 }
 
+// server.py answers these.
+static NSString *root;
+static NSString *read(NSString *file) {
+  return [[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil]
+    stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+}
+static NSString *url(NSString *path) { return [NSString stringWithFormat:@"http://127.0.0.1:%@/%@", read(@"port"), path]; }
+static int ask(NSString *path) {
+  return [NSString stringWithContentsOfURL:[NSURL URLWithString:url(path)] encoding:NSUTF8StringEncoding error:nil].intValue;
+}
+struct Archive { NSString *sha, *file, *path; double size; };
+static Archive archive(NSString *name) {
+  for (NSString *line in [read(@"archives") componentsSeparatedByString:@"\n"]) {
+    NSArray<NSString *> *of = [line componentsSeparatedByString:@" "];
+    if (![of[0] isEqual:name]) continue;
+    NSString *file = [NSString stringWithFormat:@"%@-%@.tzf", name, [of[1] substringToIndex:12]];
+    return {of[1], file, [root stringByAppendingPathComponent:file], of[2].doubleValue};
+  }
+  check(false, "no such archive");
+  return {};
+}
+static Pending download(RNTinyASR *m, int job, NSString *from, NSString *file, NSString *sha, double size) {
+  auto r = pending();
+  [m download:job url:from file:file sha256:sha size:size resolve:ok(r) reject:no(r)];
+  return r;
+}
+static Pending download(RNTinyASR *m, int job, NSString *kind, NSString *name) {
+  const auto a = archive(name);
+  return download(m, job, url([NSString stringWithFormat:@"%@/%@", kind, name]), a.file, a.sha, a.size);
+}
+static Pending downloaded(RNTinyASR *m, NSString *file) {
+  auto r = pending();
+  [m downloaded:file resolve:ok(r) reject:no(r)];
+  return r;
+}
+static Pending remove(RNTinyASR *m, NSString *file) {
+  auto r = pending();
+  [m deleteDownloaded:file resolve:ok(r) reject:no(r)];
+  return r;
+}
+static void expectFiles(NSArray<NSString *> *names) {
+  NSArray *found = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil]
+    sortedArrayUsingSelector:@selector(compare:)];
+  check([found isEqual:names], [NSString stringWithFormat:@"files: %@", found].UTF8String);
+}
+static void expectStart(const Pending &r, const char *starting) {
+  const auto got = r->get(), expected = std::string("E_ASR | ") + starting;
+  check(got.rfind(expected, 0) == 0, ("expected " + expected + ", got " + got).c_str());
+  check(r->settled == 1, "settled twice");
+}
+static void waitForProgress(int job) {
+  for (;;) for (const auto &e : takeEvents(1)) if (e.rfind(std::to_string(job) + " progress 0.", 0) == 0) return;
+}
+static void downloadsModels() {
+  RNTinyASR *m = [RNTinyASR new];
+  const auto a = archive(@"model");
+  const char *path = a.path.UTF8String;
+  // What another version and a killed app left.
+  [NSFileManager.defaultManager createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+  for (NSString *old in @[@"model-0123456789ab.tzf", @"other-0123456789ab.tzf", @"x.part"])
+    [NSData.data writeToFile:[root stringByAppendingPathComponent:old] atomically:NO];
+  expect("", downloaded(m, a.file));
+  takeEvents();
+  expect(path, download(m, 1, @"ok", @"model"));
+  check([[NSData dataWithContentsOfFile:a.path] isEqual:[NSData dataWithContentsOfFile:@"plain"]], "another file");
+  expectFiles(@[a.file, @"other-0123456789ab.tzf"]);
+  NSNumber *excluded;
+  [[NSURL fileURLWithPath:root] getResourceValue:&excluded forKey:NSURLIsExcludedFromBackupKey error:nil];
+  check(excluded.boolValue, "the folder is in the backup");
+  double last = 0;
+  for (const auto &e : takeEvents()) {
+    double share = 0;
+    check(std::sscanf(e.c_str(), "1 progress %lf []", &share) == 1, e.c_str());
+    check(share > last && share <= 1, "the progress went back");
+    last = share;
+  }
+  check(last == 1, "the progress did not end at 1");
+  expect(path, downloaded(m, a.file));
+  const int before = ask(@"count");
+  expect(path, download(m, 2, @"ok", @"model"));
+  check(ask(@"count") == before, "a complete file was downloaded again");
+  expect("true", remove(m, a.file));
+  expect("", downloaded(m, a.file));
+  expect("true", remove(m, a.file));  // nothing to delete
+  expect(path, download(m, 3, @"moved", @"model"));
+  expect("true", remove(m, a.file));
+
+  // Nothing is left of a failure, and the next call works.
+  NSString *good = url(@"ok/model");
+  NSString *wrong = [@"0" stringByAppendingString:
+    [[a.sha substringFromIndex:1] stringByReplacingOccurrencesOfString:@"0" withString:@"1"]];
+  expectStart(download(m, 4, good, a.file, wrong, a.size), "E_CHECKSUM");
+  expectStart(download(m, 4, good, a.file, a.sha, a.size - 1), "E_CHECKSUM");
+  expectStart(download(m, 4, good, a.file, a.sha, a.size + 1), "E_CHECKSUM");
+  for (NSString *name in @[@"text", @"cut", @"big"]) expectStart(download(m, 4, @"ok", name), "E_CHECKSUM");
+  expect("E_ASR | E_NETWORK the server sent Content-Encoding", download(m, 4, @"encoded", @"model"));
+  expectStart(download(m, 4, @"half", @"model"), "E_NETWORK");
+  expect("E_ASR | E_NETWORK HTTP 404", download(m, 4, @"missing", @"model"));
+  expectStart(download(m, 4, @"http://127.0.0.1:1/x", a.file, a.sha, a.size), "E_NETWORK");
+  expectStart(download(m, 4, good, a.file, a.sha, 1e15), "E_STORAGE");
+  for (NSString *bad in @[@"", @"../x", @".x", @"a/b", @"a\0b"]) {
+    expect("E_ASR | E_ARGUMENT", download(m, 4, good, bad, a.sha, a.size));
+    expect("E_ASR | E_ARGUMENT", downloaded(m, bad));
+    expect("E_ASR | E_ARGUMENT", remove(m, bad));
+  }
+  expect("E_ASR | E_ARGUMENT", download(m, 4, @"file:///etc/hosts", a.file, a.sha, a.size));
+  expect("E_ASR | E_ARGUMENT", download(m, 4, good, a.file, @"00", a.size));
+  expect("E_ASR | E_ARGUMENT", download(m, 4, good, a.file, a.sha, 0));
+  expectFiles(@[@"other-0123456789ab.tzf"]);
+  expect(path, download(m, 5, @"ok", @"model"));
+  expect("true", remove(m, a.file));
+  [m invalidate];
+}
+static void sharesAndCancelsDownloads() {
+  RNTinyASR *m = [RNTinyASR new];
+  const auto a = archive(@"model");
+  const char *path = a.path.UTF8String;
+  // Two calls, one download. Cancelling one leaves the other.
+  ask(@"hold");
+  takeEvents();
+  const int before = ask(@"count");
+  auto first = download(m, 11, @"held", @"model"), second = download(m, 12, @"held", @"model"),
+    third = download(m, 13, @"held", @"model");
+  waitForProgress(11);
+  expect("true", cancel(m, 12));
+  expect("E_ASR | E_CANCELLED", second);
+  expect("E_ASR | E_BUSY The model is being downloaded", remove(m, a.file));
+  check(!first->settled, "settled early");
+  check(!third->settled, "settled early");
+  ask(@"go");
+  expect(path, first);
+  expect(path, third);
+  check(ask(@"count") == before + 1, "downloaded twice");
+  expect("true", remove(m, a.file));
+
+  for (bool reload : {false, true}) {
+    ask(@"hold");
+    takeEvents();
+    auto cut = download(m, 14, @"held", @"model");
+    waitForProgress(14);
+    if (reload) [m invalidate]; else expect("true", cancel(m, 14));
+    // A new call does not join the one that is ending.
+    RNTinyASR *next = reload ? [RNTinyASR new] : m;
+    auto again = download(next, 15, @"ok", @"model");
+    expect("E_ASR | E_CANCELLED", cut);
+    expect(path, again);
+    expectFiles(@[a.file, @"other-0123456789ab.tzf"]);
+    expect("true", remove(next, a.file));
+    m = next;
+    ask(@"go");
+  }
+  [m invalidate];
+  expect("E_ASR | E_CANCELLED", download(m, 16, @"ok", @"model"));
+  expect("E_ASR | E_CANCELLED", remove(m, a.file));
+  expectFiles(@[@"other-0123456789ab.tzf"]);
+}
+static void downloadsBesideTheRecognition() {
+  RNTinyASR *m = [RNTinyASR new];
+  const auto a = archive(@"model");
+  const char *path = a.path.UTF8String;
+  fake_hold(PUSH);
+  auto work = run(m, @"long.pcm");
+  waitUntilHeld();
+  expect(path, download(m, 21, @"ok", @"model"));
+  expect(path, downloaded(m, a.file));
+  expect("E_BUSY | Busy", remove(m, a.file));
+  fake_go();
+  expect(kWords, work);
+  expect("true", begin(m, 22));
+  expect("E_BUSY | Busy", remove(m, a.file));
+  expect(final(0), finish(m, 22));
+  state(m, "ready");  // another model: it stays
+  expect("true", remove(m, a.file));
+  state(m, "ready");
+  ask(@"hold");
+  takeEvents();
+  auto coming = download(m, 23, @"held", @"model");
+  waitForProgress(23);
+  expect(kWords, run(m, @"short.pcm"));
+  check(coming->settled == 0, "settled early");
+  ask(@"go");
+  expect(path, coming);
+  expect("true", load(m, a.path));  // deleting the loaded model frees it
+  state(m, "ready");
+  expect("true", remove(m, a.file));
+  state(m, "unloaded");
+  [m invalidate];
+  expectNoModel();
+}
+
 int main() {
   @autoreleasepool {
+    root = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject
+      stringByAppendingPathComponent:@"tinyasr"];
+    // modules.sh gives this program a home folder of its own: the tests delete files.
+    check([root hasPrefix:@(std::getenv("CFFIXED_USER_HOME") ?: "?")], "not the home folder of the test");
     RNTinyASR *m = [RNTinyASR new];
     expect(kWords, run(m, @"short.pcm"));
     expect(kNoLanguage, run(m, @"short.pcm", @"model", @"de"));
@@ -486,6 +680,9 @@ int main() {
     keepsASessionToItself();
     listens();
     passesTermsOn();
+    downloadsModels();
+    sharesAndCancelsDownloads();
+    downloadsBesideTheRecognition();
 
     for (int i = 0; i < 100; ++i) @autoreleasepool {
       RNTinyASR *quick = [RNTinyASR new];

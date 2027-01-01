@@ -1,6 +1,7 @@
 import Native from './NativeTinyASR';
 import {TinyASRError, typed} from './errors';
 import {mayRecord} from './microphone';
+import {archives, languages, revision} from './catalog';
 
 export {TinyASRError, type ErrorReason} from './errors';
 
@@ -58,6 +59,11 @@ export type Recorder = {
   cancel(): Promise<void>;
   /** Settles when the recording has ended, by whatever cause. */
   readonly done: Promise<Recording>;
+};
+export type DownloadOptions = {
+  signal?: Signal;
+  /** A folder on your own server with the same archives, such as `en-ru-uk.tzf.gz`. Their hashes are checked too. */
+  baseUrl?: string;
 };
 export type ModelState = 'unloaded' | 'loading' | 'ready';
 
@@ -176,6 +182,94 @@ export const getModelState = () => Native.modelState() as ModelState;
 /** Frees the model. */
 export async function release(): Promise<boolean> {
   try { return await Native.unload(); } catch (e) { throw typed(e); }
+}
+
+/** The model file of a language. */
+function modelOf(language: string): string {
+  if (typeof language === 'string' && Object.hasOwn(languages, language)) return languages[language]!;
+  const all = Object.keys(languages), name = String(language).toLowerCase(), main = name.split('-', 1)[0]!;
+  let close = all.filter(code => code.toLowerCase() === name);
+  if (!close.length) close = all.filter(code => code.split('-', 1)[0] === main);
+  if (!close.length && main) close = all.filter(code => code.startsWith(main[0]!));
+  throw new TinyASRError('E_ARGUMENT', `No model for "${language}". ` +
+    (close.length ? `Closest: ${close.join(', ')}` : 'See getSupportedLanguages()'));
+}
+const VAD = 'silero_vad.onnx';
+/** The name on the device. With a part of the hash, so that another version is another file. */
+const nameOf = (archive: string) => archive.replace('.', `-${archives[archive]!.sha256.slice(0, 12)}.`);
+
+/** The codes that downloadModel() knows. */
+export const getSupportedLanguages = (): string[] => Object.keys(languages).sort();
+
+/**
+ * Downloads the model of a language and the VAD, checks their hashes and keeps them in the app's private folder.
+ * Files that are there already need no network. The only function of this library that uses it.
+ * `onProgress` gets the share of both files together, 0 to 1, and their size in bytes.
+ */
+export async function downloadModel(language: string, onProgress?: (progress: number, totalBytes: number) => void,
+  {signal, baseUrl = `https://raw.githubusercontent.com/dkaraush/tinyasr/${revision}/models`}: DownloadOptions = {},
+): Promise<ModelFiles> {
+  const jobs = [modelOf(language), VAD].map(archive =>
+    ({...archives[archive]!, archive, id: ++lastId, share: 0, ready: false}));
+  if (typeof baseUrl !== 'string' || !/^https?:\/\/[\w.-]+(:\d+)?(\/[!-~]*)?$/.test(baseUrl))
+    throw new TinyASRError('E_ARGUMENT', 'Expected baseUrl as an http(s) URL, percent-encoded');
+  const base = baseUrl.replace(/\/+$/, '');
+  const total = jobs.reduce((sum, job) => sum + job.size, 0);
+  let told = -1;
+  let failure: unknown;
+  const tell = () => {
+    // All bytes may be there before the files are checked and unpacked: 1 means ready.
+    const share = jobs.reduce((sum, job) => sum + job.size * (job.ready ? 1 : Math.min(job.share, 0.99)), 0) / total;
+    if (!onProgress || failure || signal?.aborted || share <= told) return;
+    told = share;
+    call(() => onProgress(share, total), undefined);
+  };
+  const events = Native.onEvent(e => {
+    const job = jobs.find(({id}) => id === e.id);
+    if (!job || e.type !== 'progress') return;
+    job.share = e.progress;
+    tell();
+  });
+  try {
+    const paths = await Promise.all(jobs.map(async job => {
+      try {
+        const path = await run(job.id, signal, () =>
+          Native.download(job.id, `${base}/${job.archive}.gz`, nameOf(job.archive), job.sha256, job.size));
+        job.ready = true;
+        if (jobs.every(({ready}) => ready)) tell();
+        return path;
+      } catch (e) {
+        // One file is of no use alone. The caller learns of the failure when nothing runs any more.
+        if (!failure) {
+          failure = e;
+          for (const other of jobs) if (other !== job && !other.ready) cancelNative(other.id).catch(() => {});
+        }
+        return '';
+      }
+    }));
+    if (failure) throw failure;
+    return {model: paths[0]!, vad: paths[1]!};
+  } finally {
+    events.remove();
+  }
+}
+
+/** The files that downloadModel() left for a language, or null. Needs no network. */
+export async function getDownloadedModel(language: string): Promise<ModelFiles | null> {
+  const names = [modelOf(language), VAD].map(nameOf);
+  try {
+    const [model, vad] = await Promise.all(names.map(name => Native.downloaded(name)));
+    return model && vad ? {model, vad} : null;
+  } catch (e) { throw typed(e); }
+}
+
+/**
+ * Deletes the downloaded model of a language, and with it the other languages of the same file: `uk` also removes
+ * `en` and `ru`. The VAD stays, because every model needs it. Rejects with `E_BUSY` while the engine works.
+ */
+export async function deleteModel(language: string): Promise<void> {
+  const name = nameOf(modelOf(language));
+  try { await Native.deleteDownloaded(name); } catch (e) { throw typed(e); }
 }
 
 function base64(samples: Int16Array | Float32Array, from: number, to: number) {

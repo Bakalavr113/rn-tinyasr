@@ -1,5 +1,6 @@
 #import "RNTinyASR.h"
 #import "Microphone.h"
+#import "ModelStore.h"
 #include "AudioDecoder.hpp"
 #include "Engine.hpp"
 #include <atomic>
@@ -133,16 +134,39 @@ RCT_EXPORT_MODULE(TinyASR)
   if (_engine.live() == int(job)) _engine.capture.close("stopped");
   resolve(@YES);
 }
+// Beside the worker. Synchronized, so that invalidate sees every download that has begun.
+- (void)download:(double)job url:(NSString *)url file:(NSString *)file sha256:(NSString *)sha256 size:(double)size
+         resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  @synchronized(self) {
+    if (_closed.load()) { reject(@"E_ASR", @"E_CANCELLED", nil); return; }
+    [TinyASRModelStore.shared download:url file:file sha256:sha256 size:size owner:self job:job
+      progress:^(double share) { [self tell:job type:@"progress" progress:share duration:0 batches:"[]"]; }
+      done:^(NSString *path, NSString *error) { if (error) reject(@"E_ASR", error, nil); else resolve(path); }];
+  }
+}
+- (void)downloaded:(NSString *)file resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [TinyASRModelStore.shared find:file done:^(NSString *path, NSString *error) {
+    if (error) reject(@"E_ASR", error, nil); else resolve(path);
+  }];
+}
+- (void)deleteDownloaded:(NSString *)file resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [self submit:0 resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
+    engine.forget([TinyASRModelStore.shared remove:file].UTF8String);
+    return @YES;
+  }];
+}
 // Never busy. Settles when nothing of the work is left.
 - (void)cancel:(double)job resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   _engine.cancel(job);
-  dispatch_async(_worker, ^{
-    if (self->_engine.live() == int(job)) self->_engine.discard();
-    resolve(@YES);
-  });
+  // At once: the store may be unpacking a model.
+  dispatch_async(_worker, ^{ if (self->_engine.live() == int(job)) self->_engine.discard(); });
+  [TinyASRModelStore.shared cancel:job of:self done:^(BOOL found) {
+    if (found) resolve(@YES); else dispatch_async(self->_worker, ^{ resolve(@YES); });
+  }];
 }
 - (void)invalidate {
-  _closed.store(true);
+  @synchronized(self) { _closed.store(true); }
+  [TinyASRModelStore.shared cancelAllOf:self];
   _engine.stop();
   dispatch_async(_worker, ^{ self->_engine.release(); });
 }

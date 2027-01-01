@@ -354,6 +354,172 @@ public class ModuleTest {
     m.invalidate();
     expectNoModel();
   }
+
+  // server.py answers these.
+  static final java.io.File STORE = new java.io.File("no-backup/tinyasr");
+  static String read(String file) throws Exception { return java.nio.file.Files.readString(java.nio.file.Path.of(file)).trim(); }
+  static String ask(String path) throws Exception {
+    try (var in = new java.net.URL("http://127.0.0.1:" + read("port") + "/" + path).openStream()) {
+      return new String(in.readAllBytes());
+    }
+  }
+  static String[] archive(String name) throws Exception { // name, SHA-256, size
+    for (String line : read("archives").split("\n")) if (line.startsWith(name + " ")) return line.split(" ");
+    throw new AssertionError("no archive " + name);
+  }
+  static String kept(String name) throws Exception { return name + "-" + archive(name)[1].substring(0, 12) + ".tzf"; }
+  static Result download(TinyASRModule m, int job, String url, String file, String sha, double size) {
+    Result r = new Result(); m.download(job, url, file, sha, size, r); return r;
+  }
+  static Result download(TinyASRModule m, int job, String kind, String name) throws Exception {
+    String[] a = archive(name);
+    return download(m, job, "http://127.0.0.1:" + read("port") + "/" + kind + "/" + name, kept(name), a[1],
+      Double.parseDouble(a[2]));
+  }
+  static Result downloaded(TinyASRModule m, String file) { Result r = new Result(); m.downloaded(file, r); return r; }
+  static Result delete(TinyASRModule m, String file) { Result r = new Result(); m.deleteDownloaded(file, r); return r; }
+  static void expectFiles(String... names) {
+    String[] found = STORE.list();
+    java.util.Arrays.sort(found);
+    check(java.util.Arrays.equals(found, names), "files: " + String.join(" ", found));
+  }
+  static void expectStart(Result r, String starting) throws Exception {
+    check(r.get().startsWith("E_ASR | " + starting), "expected " + starting + ", got " + r.get());
+  }
+  static void waitForProgress(int job) throws Exception {
+    while (!event().startsWith(job + " progress 0.")) { }
+  }
+  static void downloadsModels() throws Exception {
+    TinyASRModule m = module();
+    String file = kept("model"), path = new java.io.File(STORE, file).getPath();
+    String[] a = archive("model");
+    // What another version and a killed app left.
+    STORE.mkdirs();
+    for (String old : new String[] {"model-0123456789ab.tzf", "other-0123456789ab.tzf", "x.part"})
+      new java.io.File(STORE, old).createNewFile();
+    expect("", downloaded(m, file));
+    takeEvents();
+    expect(path, download(m, 1, "ok", "model"));
+    check(java.util.Arrays.equals(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(path)),
+      java.nio.file.Files.readAllBytes(java.nio.file.Path.of("plain"))), "another file");
+    expectFiles(file, "other-0123456789ab.tzf");
+    double last = 0;
+    for (String e : takeEvents()) {
+      check(e.startsWith("1 progress ") && e.endsWith(" []"), e);
+      double share = Double.parseDouble(e.split(" ")[2]);
+      check(share > last && share <= 1, "the progress went back");
+      last = share;
+    }
+    check(last == 1, "the progress ended at " + last);
+    expect(path, downloaded(m, file));
+    String before = ask("count");
+    expect(path, download(m, 2, "ok", "model"));
+    check(ask("count").equals(before), "a complete file was downloaded again");
+    expect("true", delete(m, file));
+    expect("", downloaded(m, file));
+    expect("true", delete(m, file)); // nothing to delete
+    expect(path, download(m, 3, "moved", "model"));
+    expect("true", delete(m, file));
+
+    // Nothing is left of a failure, and the next call works.
+    String url = "http://127.0.0.1:" + read("port");
+    double size = Double.parseDouble(a[2]);
+    String wrong = "0" + a[1].substring(1).replace('0', '1');
+    expectStart(download(m, 4, url + "/ok/model", file, wrong, size), "E_CHECKSUM");
+    expectStart(download(m, 4, url + "/ok/model", file, a[1], size - 1), "E_CHECKSUM");
+    expectStart(download(m, 4, url + "/ok/model", file, a[1], size + 1), "E_CHECKSUM");
+    for (String name : new String[] {"text", "cut", "big"}) expectStart(download(m, 4, "ok", name), "E_CHECKSUM");
+    expect("E_ASR | E_NETWORK the server sent Content-Encoding", download(m, 4, "encoded", "model"));
+    expectStart(download(m, 4, "half", "model"), "E_NETWORK");
+    expect("E_ASR | E_NETWORK HTTP 404", download(m, 4, "missing", "model"));
+    expectStart(download(m, 4, "http://127.0.0.1:1/x", file, a[1], size), "E_NETWORK");
+    expectStart(download(m, 4, url + "/ok/model", file, a[1], 1e15), "E_STORAGE");
+    for (String bad : new String[] {"", "../x", ".x", "a/b", "a\0b"}) {
+      expect("E_ASR | E_ARGUMENT", download(m, 4, url + "/ok/model", bad, a[1], size));
+      expect("E_ASR | E_ARGUMENT", downloaded(m, bad));
+      expect("E_ASR | E_ARGUMENT", delete(m, bad));
+    }
+    expect("E_ASR | E_ARGUMENT", download(m, 4, "file:///etc/hosts", file, a[1], size));
+    expect("E_ASR | E_ARGUMENT", download(m, 4, url + "/ok/model", file, "00", size));
+    expect("E_ASR | E_ARGUMENT", download(m, 4, url + "/ok/model", file, a[1], 0));
+    expectFiles("other-0123456789ab.tzf");
+    expect(path, download(m, 5, "ok", "model"));
+    expect("true", delete(m, file));
+    m.invalidate();
+  }
+  static void sharesAndCancelsDownloads() throws Exception {
+    TinyASRModule m = module();
+    String file = kept("model"), path = new java.io.File(STORE, file).getPath();
+    // Two calls, one download. Cancelling one leaves the other.
+    ask("hold");
+    takeEvents();
+    int before = Integer.parseInt(ask("count"));
+    Result first = download(m, 11, "held", "model"), second = download(m, 12, "held", "model"),
+      third = download(m, 13, "held", "model");
+    waitForProgress(11);
+    expect("true", cancel(m, 12));
+    expect("E_ASR | E_CANCELLED", second);
+    expect("E_ASR | E_BUSY The model is being downloaded", delete(m, file));
+    for (Result early : new Result[] {first, third}) check(early.settled.get() == 0, "settled early");
+    ask("go");
+    expect(path, first);
+    expect(path, third);
+    check(Integer.parseInt(ask("count")) == before + 1, "downloaded twice");
+    expect("true", delete(m, file));
+
+    for (boolean reload : new boolean[] {false, true}) {
+      ask("hold");
+      takeEvents();
+      Result cut = download(m, 14, "held", "model");
+      waitForProgress(14);
+      if (reload) m.invalidate(); else expect("true", cancel(m, 14));
+      // A new call does not join the one that is ending.
+      TinyASRModule next = reload ? module() : m;
+      Result again = download(next, 15, "ok", "model");
+      expect("E_ASR | E_CANCELLED", cut);
+      expect(path, again);
+      expectFiles(file, "other-0123456789ab.tzf");
+      expect("true", delete(next, file));
+      m = next;
+      ask("go");
+    }
+    m.invalidate();
+    expect("E_ASR | E_CANCELLED", download(m, 16, "ok", "model"));
+    expect("E_ASR | E_CANCELLED", delete(m, file));
+    expectFiles("other-0123456789ab.tzf");
+  }
+  static void downloadsBesideTheRecognition() throws Exception {
+    TinyASRModule m = module();
+    String file = kept("model"), path = new java.io.File(STORE, file).getPath();
+    hold(PUSH);
+    Result work = run(m, "long.pcm");
+    waitUntilHeld();
+    expect(path, download(m, 21, "ok", "model"));
+    expect(path, downloaded(m, file));
+    expect("E_BUSY | Busy", delete(m, file));
+    go();
+    expect(WORDS, work);
+    expect("true", begin(m, 22));
+    expect("E_BUSY | Busy", delete(m, file));
+    expect(last(0), finish(m, 22));
+    state(m, "ready"); // another model: it stays
+    expect("true", delete(m, file));
+    state(m, "ready");
+    ask("hold");
+    takeEvents();
+    Result coming = download(m, 23, "held", "model");
+    waitForProgress(23);
+    expect(WORDS, run(m, "short.pcm"));
+    check(coming.settled.get() == 0, "settled early");
+    ask("go");
+    expect(path, coming);
+    expect("true", load(m, path)); // deleting the loaded model frees it
+    state(m, "ready");
+    expect("true", delete(m, file));
+    state(m, "unloaded");
+    m.invalidate();
+    expectNoModel();
+  }
   static void cases() throws Exception {
     TinyASRModule m = module();
     expect(WORDS, run(m, "short.pcm"));
@@ -406,6 +572,9 @@ public class ModuleTest {
     keepsASessionToItself();
     listens();
     passesTermsOn();
+    downloadsModels();
+    sharesAndCancelsDownloads();
+    downloadsBesideTheRecognition();
 
     // The worker thread cannot start: the promise settles and the next call works.
     TinyASRModule starved = module();

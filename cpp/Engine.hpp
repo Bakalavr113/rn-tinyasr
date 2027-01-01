@@ -286,6 +286,8 @@ public:
     modelPath.clear();
     vadPath.clear();
   }
+  // Its file is going away.
+  void forget(const string& path) { if (model && path == modelPath) release(); }
   void load(int id, const string& path, const string& vad) { prepare(id, path, vad); }
 
   // A recorded file in blocks. `seconds` may be an estimate and only serves the progress. After an exception

@@ -19,10 +19,10 @@ const libraries = {
 const required = ['vendor/ENGINE_VERSION', 'vendor/include/tinyasr.h', 'package.json', 'README.md', 'LICENSE',
   'CHANGELOG.md', 'THIRD_PARTY.md', 'TinyASR-LICENSE', 'RNTinyASR.podspec', 'scripts/models.mjs', 'scripts/models.json',
   'src/index.ts',
-  'src/errors.ts', 'src/microphone.ts', 'src/NativeTinyASR.ts', 'cpp/Engine.hpp', 'cpp/CaptureBuffer.hpp',
-  'cpp/Resampler.hpp', 'ios/RNTinyASR.mm', 'ios/Microphone.mm', 'ios/AudioDecoder.hpp', 'android/bridge.cpp',
+  'src/errors.ts', 'src/catalog.ts', 'src/microphone.ts', 'src/NativeTinyASR.ts', 'cpp/Engine.hpp', 'cpp/CaptureBuffer.hpp',
+  'cpp/Resampler.hpp', 'ios/RNTinyASR.mm', 'ios/Microphone.mm', 'ios/ModelStore.h', 'ios/ModelStore.mm', 'ios/AudioDecoder.hpp', 'android/bridge.cpp',
   'android/build.gradle', 'android/CMakeLists.txt', 'android/consumer-rules.pro',
-  ...['AndroidManifest.xml', ...['AudioDecoder', 'Microphone', 'TinyASRModule', 'TinyASRPackage']
+  ...['AndroidManifest.xml', ...['AudioDecoder', 'Microphone', 'ModelStore', 'TinyASRModule', 'TinyASRPackage']
     .map(name => `java/dev/tinyasr/${name}.java`)].map(name => 'android/src/main/' + name)];
 for (const [folder, files] of Object.entries(libraries)) {
   const note = folder + 'BUILT_FROM';

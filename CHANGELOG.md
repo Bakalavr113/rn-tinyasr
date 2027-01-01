@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `downloadModel()` downloads the model of a language and the VAD in the app, with progress and cancel, and checks their hashes. `getDownloadedModel()`, `deleteModel()` and `getSupportedLanguages()` go with it. New reasons: `E_NETWORK`, `E_CHECKSUM`, `E_STORAGE`.
 - Engine: TinyASR caecfc0. Live drafts of its Zapformer models, such as Greek, Georgian or Vietnamese, no longer contain words guessed from an unfinished piece of audio. Final words and the model files stay the same.
 
 ## 0.2.0 (2026-12-31)

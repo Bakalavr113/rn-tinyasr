@@ -1,8 +1,8 @@
 # TinyASR example
 
-One screen to try the library: listen to the microphone with partial and final words, recognize a file
+Two screens to try the library. **Speech**: listen to the microphone with partial and final words, recognize a file
 or the bundled Ukrainian recording with progress and cancel, load and release the model, copy the text
-and measure the speed. Expo development build, New Architecture. It does not run in Expo Go.
+and measure the speed. **Models**: download, cancel, delete and use models of other languages. Expo development build, New Architecture. It does not run in Expo Go.
 
 ## Requirements
 
@@ -45,12 +45,13 @@ from a computer; a launch never opens the microphone, only the button does:
 
 ```sh
 xcrun simctl launch booted dev.tinyasr.example -run selftest        # the API with the real engine
+xcrun simctl launch booted dev.tinyasr.example -run downloadtest    # downloadModel(), about 70 MB of traffic
 xcrun simctl launch booted dev.tinyasr.example -run benchmark/500
 adb shell am start -d tinyasr://benchmark/500                       # Android, app not running yet
 ```
 
-The results are saved in the app's `Documents` as `selftest.json` (names of the passed tests, or the
-error) and `benchmark.json`. They contain no recognized words. On a simulator:
+The results are saved in the app's `Documents` as `selftest.json` and `downloadtest.json` (names of the
+passed tests, or the error) and `benchmark.json`. They contain no recognized words. On a simulator:
 
 ```sh
 cat "$(xcrun simctl get_app_container booted dev.tinyasr.example data)/Documents/benchmark.json"
