@@ -105,6 +105,8 @@ void tinyasr_free(tinyasr_models* m) {
   --live[path];
   --models;
 }
+uint32_t tinyasr_lang_count(const tinyasr_models* m) { alive(m); return 2; }
+const char* tinyasr_lang(const tinyasr_models*, uint32_t i) { return i ? "no-Bokmål" : "uk"; }
 int tinyasr_set_para_file(tinyasr_models* m, const char* path, char* err, size_t n) {
   Call c(alive(m)->path, -1);
   if (m->files) die("paragraphs were set while a file or session was open");
@@ -126,6 +128,10 @@ void tinylid_set_threads(TinylidModel* m, uint32_t) { alive(m); }
 int32_t tinylid_set_vad(TinylidModel* m, const uint8_t* bytes, size_t n) {
   alive(m)->vad = n >= 3 && std::memcmp(bytes, "bad", 3);
   return m->vad ? 0 : -1;
+}
+int64_t tinylid_speech(const TinylidModel* m, const float*, size_t n, float*) {
+  if (!alive(m)->vad) die("speech without a VAD");
+  return n;
 }
 int32_t tinylid_detect(const TinylidModel* m, const float*, size_t n, const char* candidates, char* out, size_t, float* p) {
   if (!alive(m)->vad) die("detection without a VAD");
@@ -183,13 +189,14 @@ const char* tinyasr_file_next(tinyasr_file* f) {
 float tinyasr_file_position(const tinyasr_file* f) { return alive(f)->heard / 16000.f; }
 
 // Live: the first push brings a word that is not final, the end makes it final, with the seconds heard.
-tinyasr_session* tinyasr_session_new(const tinyasr_models* model, const char* lang, double (*)(), uint32_t, int,
+tinyasr_session* tinyasr_session_new(const tinyasr_models* model, const char* lang, double (*)(), uint32_t, int lowCpu,
                                      char* err, size_t n) {
   auto m = const_cast<tinyasr_models*>(alive(model));
   Call c(m->path, -1);
   if (std::strcmp(lang, "uk")) { std::snprintf(err, n, "no such language, only: uk, no-Bokmål 🙂"); return nullptr; }
   ++m->files;
   auto s = new tinyasr_session{m};
+  if (lowCpu) s->text = "low power";
   created(s);
   return s;
 }
@@ -205,7 +212,8 @@ void tinyasr_session_free(tinyasr_session* s) {
 }
 const char* tinyasr_session_push(tinyasr_session* s, const float*, size_t n) {
   Call c(alive(s)->model->path, HEAR);
-  s->json = s->heard ? "[]" : "[{\"type\":\"partial\",\"open\":[{\"text\":\"При\",\"start\":0,\"end\":1}],\"tail\":[]}]";
+  // A hundredth of a second says that the sentence is over.
+  s->json = s->heard ? n == 160 ? "[{\"type\":\"eou\",\"at\":1,\"p\":0.9}]" : "[]" : "[{\"type\":\"partial\",\"open\":[{\"text\":\"При\",\"start\":0,\"end\":1}],\"tail\":[]}]";
   s->heard += n;
   std::lock_guard<std::mutex> l(lock);
   ++pushes;

@@ -34,9 +34,10 @@ public class ModuleTest {
   }
   static TinyASRModule module() { return new TinyASRModule(new ReactApplicationContext()); }
   static int lastId = 0;
-  static String terms = "", paragraphs = ""; // of the next calls
+  static String terms = "", paragraphs = "", detector = ""; // of the next calls
+  static boolean lowPower = false, autoStop = false, stream = false;
   static Result run(TinyASRModule m, String model, String language, String path, boolean decode) {
-    Result r = new Result(); m.transcribe(model, "vad", language, terms, paragraphs, path, ++lastId, decode, r); return r;
+    Result r = new Result(); m.transcribe(model, detector.isEmpty() ? "vad" : "voice", language, terms, paragraphs, detector, path, ++lastId, decode, stream, r); return r;
   }
   static Result run(TinyASRModule m, String model, String language, String pcm) {
     return run(m, model, language, pcm, false);
@@ -45,14 +46,14 @@ public class ModuleTest {
     Result r = new Result(); m.load(++lastId, model, "vad", r); return r;
   }
   static Result begin(TinyASRModule m, int job, String language) {
-    Result r = new Result(); m.begin(job, "model", "vad", language, terms, paragraphs, r); return r;
+    Result r = new Result(); m.begin(job, "model", detector.isEmpty() ? "vad" : "voice", language, terms, paragraphs, detector, lowPower, r); return r;
   }
   static Result begin(TinyASRModule m, int job) { return begin(m, job, "uk"); }
   static Result push(TinyASRModule m, int job, String pcm) { Result r = new Result(); m.push(job, pcm, r); return r; }
   static Result push(TinyASRModule m, int job) { return push(m, job, "AAA="); }
   static Result finish(TinyASRModule m, int job) { Result r = new Result(); m.finish(job, r); return r; }
   static Result listen(TinyASRModule m, int job) {
-    Result r = new Result(); m.listen(job, "model", "vad", "uk", terms, paragraphs, r); return r;
+    Result r = new Result(); m.listen(job, "model", detector.isEmpty() ? "vad" : "voice", detector.isEmpty() ? "uk" : "", terms, paragraphs, detector, lowPower, autoStop, r); return r;
   }
   static Result stopListening(TinyASRModule m, int job) {
     Result r = new Result(); m.stopListening(job, r); return r;
@@ -380,6 +381,83 @@ public class ModuleTest {
     m.invalidate();
     expectNoModel();
   }
+  static String heard(String probability) {
+    return "[{\"type\":\"language\",\"language\":\"uk\",\"probability\":" + probability + "}]";
+  }
+  static void findsTheLanguageAndThenTheWords() throws Exception {
+    TinyASRModule m = module();
+    detector = "detector";
+    for (String path : new String[] {"long.pcm", "long.wav"})
+      expect("[" + heard("0.6000") + "," + WORDS.substring(1), run(m, "model", "", path, path.endsWith("wav")));
+    expect("[" + heard("0.0100") + "," + WORDS.substring(1), run(m, "model", "uk,no-Bokmål", "short.pcm"));
+    // Ten seconds are enough in any case; the audio before is not lost.
+    expect("true", begin(m, 580, ""));
+    String second = java.util.Base64.getEncoder().encodeToString(new byte[32000]);
+    for (int i = 1; i < 10; i++) expect("[]", push(m, 580, second));
+    expect("[{\"offset\":0.0000,\"events\":" + heard("0.1000") + "}," + PARTIAL.substring(1), push(m, 580, second));
+    expect(last(100), finish(m, 580));
+    Result r = start(m);
+    Microphone.speaker.samples(new short[1600], 1600);
+    expect("true", stopListening(m, job));
+    expect("{\"reason\":\"stopped\",\"batches\":[{\"offset\":0.0000,\"events\":" + heard("0.0010") + "}," + PARTIAL.substring(1, PARTIAL.length() - 1) + "," +
+      last(1).substring(1) + "}", r);
+    detector = "missing";
+    String why = "E_ASR | E_MODEL detector file: cannot read";
+    expect(why, run(m, "model", "", "long.wav", true));
+    expect(why, run(m, "model", "", "short.pcm"));
+    expect(why, begin(m, 581, ""));
+    expect(why, listen(m, ++job));
+    detector = "detector";
+    expect("true", begin(m, 582, ""));
+    expect("E_BUSY | Busy", run(m, "short.pcm"));
+    expect("true", cancel(m, 582));
+    detector = "";
+    expect(WORDS, run(m, "short.pcm"));
+    m.invalidate();
+    expectNoModel();
+    check(objects() == 0, "a detector stayed in memory");
+  }
+  static void tellsTheWordsOfAFileOnTheWay() throws Exception {
+    TinyASRModule m = module();
+    for (String path : new String[] {"long.pcm", "long.wav"}) for (boolean told : new boolean[] {false, true}) {
+      takeEvents();
+      stream = told;
+      detector = "detector";
+      expect("[" + heard("0.6000") + "," + WORDS.substring(1), run(m, "model", "", path, path.endsWith("wav")));
+      StringBuilder words = new StringBuilder();
+      for (String e : takeEvents()) if (e.startsWith(lastId + " words 0.0 ")) words.append(e.substring(e.indexOf('[')));
+      // The fake has one piece of words, at the end: Android may leave that to the result.
+      check(words.toString().startsWith("[" + heard("0.6000") + "]") == told, "told: " + words);
+    }
+    stream = false;
+    detector = "";
+    m.invalidate();
+    expectNoModel();
+  }
+  static void stopsByItself() throws Exception {
+    TinyASRModule m = module();
+    for (boolean wanted : new boolean[] {true, false}) {
+      autoStop = wanted;
+      Result r = start(m);
+      Microphone.speaker.samples(new short[1600], 1600);
+      check(event().contains("partial"), "no words");
+      Microphone.speaker.samples(new short[160], 160); // with the next push: not the one that ends the sentence
+      for (int i = 0; i < 45; i++) Microphone.speaker.samples(new short[1600], 1600);
+      if (wanted) check(r.get().startsWith("{\"reason\":\"silence\""), r.get());
+      else { Thread.sleep(50); check(r.settled.get() == 0, "stopped unasked"); expect("true", stopListening(m, job)); r.get(); }
+      check(Microphone.open == 0, "the microphone stayed on");
+    }
+    autoStop = false;
+    lowPower = true;
+    expect("true", begin(m, 590));
+    expect(last(0).replace("Привіт 🙂", "low power"), finish(m, 590));
+    Result r = start(m);
+    expect("true", stopListening(m, job));
+    expect(ended("stopped", 0).replace("Привіт 🙂", "low power"), r);
+    lowPower = false;
+    m.invalidate();
+    expectNoModel();
+  }
   static Result detect(TinyASRModule m, String detector, String vad, String languages, String path) {
     Result r = new Result(); m.detect(++lastId, detector, vad, languages, path, path.endsWith("wav"), r); return r;
   }
@@ -646,6 +724,9 @@ public class ModuleTest {
     passesTermsOn();
     passesParagraphsOn();
     detectsTheLanguage();
+    findsTheLanguageAndThenTheWords();
+    tellsTheWordsOfAFileOnTheWay();
+    stopsByItself();
     downloadsModels();
     sharesAndCancelsDownloads();
     downloadsBesideTheRecognition();

@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: 24
       - run: sh tests/modules.sh
-      - run: node --experimental-strip-types --test tests/index.test.mjs tests/models.test.mjs tests/plugin.test.mjs tests/subtitles.test.mjs
+      - run: node --experimental-strip-types --test tests/index.test.mjs tests/models.test.mjs tests/plugin.test.mjs tests/subtitles.test.mjs tests/words.test.mjs
       - run: cargo install cargo-ndk --version 4.1.2 --locked
       - name: Build the engine for iPhone, simulator and Android
         run: |

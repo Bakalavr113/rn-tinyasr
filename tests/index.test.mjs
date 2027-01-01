@@ -14,15 +14,18 @@ const native = globalThis.tinyasrNative = {
 const module = code => `data:text/javascript,${encodeURIComponent(code)}`;
 const stubs = {
   './NativeTinyASR': module('export default globalThis.tinyasrNative'),
+  react: module(`const none = () => {};
+    export const useState = none, useRef = none, useEffect = none, useSyncExternalStore = none;`),
   './microphone': module('export const mayRecord = async () => globalThis.tinyasrNative.allowed'),
 };
 // Metro finds these files without an extension; Node does not.
 register(module(`
   const stubs = ${JSON.stringify(stubs)};
   export const resolve = (name, context, next) => stubs[name]
-    ? {url: stubs[name], shortCircuit: true} : next(['./errors', './catalog', './subtitles'].includes(name) ? name + '.ts' : name, context);`));
+    ? {url: stubs[name], shortCircuit: true} : next(['./errors', './catalog', './subtitles', './words', './speech', './useSpeechRecognition'].includes(name) ? name + '.ts' : name, context);`));
 const {transcribe, release, loadModel, getModelState, createSession, startListening, TinyASRError,
   downloadModel, getDownloadedModel, deleteModel, getSupportedLanguages, detectLanguage, downloadExtra, getDownloadedExtra} = await import('../src/index.ts');
+const {Speech} = await import('../src/speech.ts');
 const {archives, languages, revision} = await import('../src/catalog.ts');
 const emit = event => { for (const listener of [...listeners]) listener({progress: 0, batches: '[]', ...event}); };
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
@@ -36,7 +39,8 @@ test('joins the words of every piece, in order', async () => {
   native.reply = JSON.stringify([[{type: 'commit', words: [word('Привіт')]}], [{type: 'commit', words: []}],
     [{type: 'commit', words: [word('світе'), word('.')]}]]);
   assert.deepEqual(await transcribe(good), [word('Привіт'), word('світе'), word('.')]);
-  assert.deepEqual(native.calls.map(c => [...c.slice(0, 6), c[7]]), [['/m.tzf', '/v.onnx', 'uk', '', '', '/a.pcm', false]]);
+  assert.deepEqual(native.calls.map(c => [...c.slice(0, 7), ...c.slice(8)]),
+    [['/m.tzf', '/v.onnx', 'uk', '', '', '', '/a.pcm', false, false]]);
 });
 test('takes file URIs, and content URIs for audio', async () => {
   native.calls.length = 0;
@@ -44,7 +48,7 @@ test('takes file URIs, and content URIs for audio', async () => {
   await transcribe({...good, model: 'file:///my%20m.tzf', vad: 'file://localhost/v.onnx', pcm: 'file:/%D0%B0.pcm'});
   await transcribe({...good, pcm: undefined, audio: 'content://media/audio/a%20b'});
   await transcribe({...good, pcm: '/100%.pcm'});
-  assert.deepEqual(native.calls.map(c => [c[0], c[1], c[5]]), [['/my m.tzf', '/v.onnx', '/а.pcm'],
+  assert.deepEqual(native.calls.map(c => [c[0], c[1], c[6]]), [['/my m.tzf', '/v.onnx', '/а.pcm'],
     ['/m.tzf', '/v.onnx', 'content://media/audio/a%20b'], ['/m.tzf', '/v.onnx', '/100%.pcm']]);
 });
 test('keeps terms apart and refuses what is not a list of them', async () => {
@@ -124,7 +128,7 @@ test('gives every failure a reason', async () => {
 test('decodes other formats and reports the progress of its own work only', async () => {
   const seen = [];
   native.transcribe = async (...args) => {
-    const [, , , , , path, id, decode] = args;
+    const [, , , , , , path, id, decode] = args;
     assert.deepEqual([path, decode], ['/a.m4a', true]);
     emit({id, type: 'progress', progress: 0});
     emit({id: id - 1, type: 'progress', progress: 0.3});
@@ -139,7 +143,7 @@ test('an abort cancels the named work and always rejects', async () => {
   const controller = new AbortController();
   let id;
   native.calls.length = 0;
-  native.transcribe = async (...args) => { id = args[6]; controller.abort(); return '[]'; };  // native was faster
+  native.transcribe = async (...args) => { id = args[7]; controller.abort(); return '[]'; };  // native was faster
   await rejects(transcribe({...good, signal: controller.signal, onProgress: () => {}}), 'E_CANCELLED');
   assert.deepEqual(native.calls, [['cancel', id]]);
   assert.equal(listeners.size, 0);
@@ -450,7 +454,7 @@ test('a session puts the line breaks into its result only', async () => {
   native.begin = async (...args) => { native.calls.push(args); return true; };
   native.calls.length = 0;
   const session = await createSession({...live, paragraphs: '/p.tpar', onFinal: words => final.push(...words)});
-  assert.deepEqual(native.calls[0].slice(1), ['/m.tzf', '/v.onnx', 'uk', '', '/p.tpar']);
+  assert.deepEqual(native.calls[0].slice(1), ['/m.tzf', '/v.onnx', 'uk', '', '/p.tpar', '', false]);
   // After half a minute of silence the engine begins again: each replace is about its own words.
   const replies = [
     [batch(0, said('a', 0))],
@@ -500,4 +504,139 @@ test('downloads and finds what detection and paragraphs need', async () => {
     await rejects(downloadExtra(bad), 'E_ARGUMENT');
     await rejects(getDownloadedExtra(bad), 'E_ARGUMENT');
   }
+});
+
+const heard = language => ({type: 'language', language, probability: 0.9});
+test('tells the words of a file as they come, each once', async () => {
+  const pieces = [[commit('a')], [commit('b', 'c')], [commit('d')]];
+  const before = native.transcribe;
+  for (const late of [false, true]) {
+    const seen = [];
+    let stream;
+    native.transcribe = async (...args) => {
+      stream = args[9];
+      const id = args[7];
+      emit({id, type: 'words', batches: JSON.stringify(pieces.slice(0, 1))});
+      emit({id: id + 1, type: 'words', batches: JSON.stringify([[commit('other')]])});
+      if (!late) emit({id, type: 'words', batches: JSON.stringify(pieces.slice(1))});
+      return JSON.stringify(pieces);
+    };
+    const words = await transcribe({...good, onWords: w => seen.push(texts(w))});
+    assert.deepEqual(seen, [['a'], ['b', 'c', 'd']]);  // the end tells what no event did
+    assert.deepEqual(texts(words), ['a', 'b', 'c', 'd']);
+    assert.equal(stream, true);
+  }
+  const controller = new AbortController();
+  native.transcribe = async (...args) => {
+    controller.abort();
+    emit({id: args[7], type: 'words', batches: JSON.stringify(pieces)});
+    return JSON.stringify(pieces);
+  };
+  await rejects(transcribe({...good, signal: controller.signal, onWords: () => assert.fail('a late word')}), 'E_CANCELLED');
+  native.transcribe = before;
+  assert.equal(listeners.size, 0);
+});
+test('finds the language itself when asked to', async () => {
+  const before = native.transcribe, seen = [], calls = [];
+  const auto = {language: 'auto', detector: 'file:///d%20d.bin', onLanguage: l => seen.push(l)};
+  native.transcribe = async (...args) => {
+    calls.push([args[2], args[5]]);
+    emit({id: args[7], type: 'words', batches: JSON.stringify([[heard('uk')]])});
+    return JSON.stringify([[heard('uk')], [commit('a')]]);
+  };
+  assert.deepEqual(texts(await transcribe({...good, ...auto})), ['a']);
+  await transcribe({...good, ...auto, languages: ['uk', 'en'], onLanguage: undefined});
+  await transcribe({...good, detector: '/d.bin'});  // a known language needs no detector
+  assert.deepEqual(calls, [['', '/d d.bin'], ['uk,en', '/d d.bin'], ['uk', '']]);
+  assert.deepEqual(seen, [{language: 'uk', probability: 0.9}]);
+  session([[batch(0, heard('en'), partial(['b']))]]);
+  native.begin = async (...args) => { native.calls.push(args); return true; };
+  const s = await createSession({...live, ...auto, lowPower: true});
+  assert.deepEqual(native.calls[0].slice(3), ['', '', '', '/d d.bin', true]);
+  await s.push(new Int16Array(1));
+  await s.finish();
+  assert.deepEqual(seen[1], {language: 'en', probability: 0.9});
+  native.transcribe = async () => assert.fail('not called');
+  for (const wrong of [{detector: undefined}, {detector: 'd'}, {languages: []}, {languages: ['xyz']}])
+    for (const work of [transcribe({...good, ...auto, ...wrong}), createSession({...live, ...auto, ...wrong}), startListening({...live, ...auto, ...wrong})])
+      await rejects(work, 'E_ARGUMENT');
+  native.transcribe = before;
+});
+test('passes auto stop and low power on', async () => {
+  for (const [options, expected] of [[{}, [false, false]], [{autoStop: true}, [false, true]], [{lowPower: true}, [true, false]]]) {
+    microphone();
+    const starting = startListening({...live, ...options});
+    await settle();
+    assert.deepEqual(native.calls[0].slice(2), ['/m.tzf', '/v.onnx', 'uk', '', '', '', ...expected]);
+    emit({id: native.id, type: 'started'});
+    native.end(JSON.stringify({reason: 'silence', batches: [batch(0, commit('a'))]}));
+    assert.equal((await (await starting).done).reason, 'silence');
+  }
+});
+
+/** The states of a Speech from now on. */
+function watch(speech) {
+  const seen = [];
+  speech.subscribe(() => { const {status, text, draft} = speech.read(); seen.push([status, text, draft]); });
+  return seen;
+}
+test('the state of a recording for a screen', async () => {
+  microphone();
+  const speech = new Speech(startListening), seen = watch(speech), final = [];
+  assert.deepEqual(speech.read(), {status: 'idle', words: [], text: '', draft: ''});
+  const options = {...live, onFinal: w => final.push(...texts(w))};
+  const ended = speech.start(options);
+  speech.start(options);  // a second press
+  await settle();
+  emit({id: native.id, type: 'started'});
+  await settle();
+  emit({id: native.id, type: 'words', batches: JSON.stringify([batch(0, heard('uk'), commit('a'), partial(['b']))])});
+  const before = speech.read();
+  assert.equal(speech.read(), before);  // React asks often: the same object until something changes
+  speech.stop();
+  assert.equal(speech.read().status, 'finishing');
+  await ended;
+  assert.deepEqual(seen, [['starting', '', ''], ['listening', '', ''], ['listening', '', ''], ['listening', 'a', ''], ['listening', 'a', 'b'],
+    ['finishing', 'a', 'b'], ['finishing', 'a c', 'b'], ['finishing', 'a c', ''], ['idle', 'a c', '']]);
+  const {words, reason, language} = speech.read();
+  assert.deepEqual([texts(words), reason, language], [['a', 'c'], 'stopped', {language: 'uk', probability: 0.9}]);
+  assert.deepEqual(final, ['a', 'c']);
+  assert.equal(native.calls.filter(c => c[0] === 'listen').length, 1);
+  await speech.stop();  // nothing runs
+});
+test('a screen learns of failures, and a cancel is none', async () => {
+  const speech = new Speech(startListening);
+  await speech.start(null);
+  assert.equal(speech.read().error.reason, 'E_ARGUMENT');
+  native.allowed = false;
+  await speech.start(live);
+  assert.deepEqual([speech.read().status, speech.read().error.reason], ['idle', 'E_PERMISSION']);
+  native.allowed = true;
+  // Before the microphone is on, stop() is a cancel.
+  for (const how of ['stop', 'cancel']) for (const started of [false, true]) {
+    if (how === 'stop' && started) continue;
+    microphone();
+    const ended = speech.start(live);
+    assert.equal(speech.read().error, undefined);
+    await settle();
+    if (started) {
+      emit({id: native.id, type: 'started'});
+      await settle();
+      emit({id: native.id, type: 'words', batches: JSON.stringify([batch(0, commit('a'))])});
+    }
+    speech[how]();
+    native.fail(Error('E_CANCELLED'));
+    await ended;
+    assert.deepEqual(speech.read(), {status: 'idle', words: [], text: '', draft: ''});
+    assert.ok(native.calls.some(c => c[0] === 'cancel'));
+  }
+  microphone();
+  const ended = speech.start(live);
+  await settle();
+  emit({id: native.id, type: 'started'});
+  await settle();
+  emit({id: native.id, type: 'words', batches: JSON.stringify([batch(0, commit('a'))])});
+  native.fail(Error('E_SESSION'));
+  await ended;
+  assert.deepEqual([speech.read().error.reason, speech.read().text], ['E_SESSION', 'a']);  // the words stay
 });

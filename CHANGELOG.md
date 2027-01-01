@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 (2027-01-01)
+
+- `language: 'auto'` finds the language among those of the model, for files, pushed audio and the microphone. `onLanguage` tells it.
+- `useSpeechRecognition()`, a React hook for the microphone.
+- `autoStop` ends a recording when the speaker has finished. New `reason`: `silence`.
+- `onWords` tells the words of a file while the rest is being recognized.
+- `lowPower`: live speech with about 40 % less work, and fewer drafts.
+- `toText()`, `findWords()` and `wordAt()`.
+
 ## 0.4.0 (2027-01-01)
 
 - `detectLanguage()` finds the language of a recording among the codes you expect, with a probability.

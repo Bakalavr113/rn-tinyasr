@@ -68,12 +68,25 @@ static jmethodID method(JNIEnv* env, jobject module, const char* name, const cha
   if (!id) throw std::runtime_error("E_JNI");  // Java's own exception is pending and wins
   return id;
 }
-static tiny::Progress progress(JNIEnv* env, jobject module, Engine& engine, jint job) {
+static void tellNews(JNIEnv* env, jobject module, jmethodID onBatches, Engine& engine, jint job) {
+  const auto news = engine.news();
+  if (news.empty()) return;
+  const auto array = bytes(env, news);
+  if (array) env->CallVoidMethod(module, onBatches, job, array);
+  if (env->ExceptionCheck()) throw std::runtime_error("E_JNI");
+  env->DeleteLocalRef(array);
+}
+// With `stream` the words on the way too.
+static tiny::Progress progress(JNIEnv* env, jobject module, Engine& engine, jint job, bool stream) {
+  const auto onBatches = stream ? method(env, module, "onBatches", "(I[B)V") : nullptr;
   const auto onProgress = method(env, module, "onProgress", "(IDD)V");
-  return tiny::every1Percent([=, &engine](double p) {
+  return [=, &engine, tell = tiny::every1Percent([=, &engine](double p) {
     env->CallVoidMethod(module, onProgress, job, p, engine.duration());
     if (env->ExceptionCheck()) throw std::runtime_error("E_JNI");
-  });
+  })](double p) {
+    if (onBatches) tellNews(env, module, onBatches, engine, job);
+    return tell(p);
+  };
 }
 
 JAVA(jlong, createEngine)(JNIEnv* env, jclass) {
@@ -112,19 +125,20 @@ JAVA(void, load)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, 
   guard(env, at(handle), [&] { at(handle).load(job, utf(env, model), utf(env, vad)); });
 }
 JAVA(jbyteArray, decode)(JNIEnv* env, jobject module, jlong handle, jint job, jbyteArray model, jbyteArray vad,
-                         jbyteArray lang, jbyteArray terms, jbyteArray paragraphs, jbyteArray pcm) {
+                         jbyteArray lang, jbyteArray terms, jbyteArray paragraphs, jbyteArray detector, jbyteArray pcm,
+                         jboolean stream) {
   return guard(env, at(handle), [&] {
     return bytes(env, at(handle).run(utf(env, model), utf(env, vad), utf(env, lang), utf(env, pcm),
-                                     progress(env, module, at(handle), job), job, utf(env, terms),
-                                     utf(env, paragraphs)));
+                                     progress(env, module, at(handle), job, stream), job, utf(env, terms),
+                                     utf(env, paragraphs), utf(env, detector)));
   });
 }
 // A file that Java decodes: openFile, any number of feed, closeFile. feed returns the recognized share.
 JAVA(void, openFile)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, jbyteArray vad, jbyteArray lang,
-                     jbyteArray terms, jbyteArray paragraphs, jdouble seconds) {
+                     jbyteArray terms, jbyteArray paragraphs, jbyteArray detector, jdouble seconds) {
   guard(env, at(handle), [&] {
     at(handle).openFile(job, utf(env, model), utf(env, vad), utf(env, lang), seconds, {}, utf(env, terms),
-                        utf(env, paragraphs));
+                        utf(env, paragraphs), utf(env, detector));
   });
 }
 JAVA(jdouble, feed)(JNIEnv* env, jclass, jlong handle, jobject buffer, jint offset, jint size, jint rate,
@@ -135,6 +149,13 @@ JAVA(jdouble, feed)(JNIEnv* env, jclass, jlong handle, jobject buffer, jint offs
         int64_t(offset) + size > env->GetDirectBufferCapacity(buffer)) throw std::runtime_error("E_READ");
     at(handle).feed(reinterpret_cast<const int16_t*>(data + offset), size / (2 * channels), rate, channels);
     return at(handle).share();
+  });
+}
+// What came since the last call; null if nothing did.
+JAVA(jbyteArray, news)(JNIEnv* env, jclass, jlong handle) {
+  return guard(env, at(handle), [&]() -> jbyteArray {
+    const auto news = at(handle).news();
+    return news.empty() ? nullptr : bytes(env, news);
   });
 }
 JAVA(jbyteArray, closeFile)(JNIEnv* env, jclass, jlong handle) {
@@ -158,9 +179,10 @@ JAVA(jbyteArray, closeDetection)(JNIEnv* env, jclass, jlong handle) {
   return guard(env, at(handle), [&] { return bytes(env, at(handle).closeDetection()); });
 }
 JAVA(void, begin)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray model, jbyteArray vad, jbyteArray lang,
-                  jbyteArray terms, jbyteArray paragraphs, jboolean microphone) {
+                  jbyteArray terms, jbyteArray paragraphs, jbyteArray detector, jboolean lowPower, jboolean microphone) {
   guard(env, at(handle), [&] {
-    at(handle).begin(job, utf(env, model), utf(env, vad), utf(env, lang), utf(env, terms), utf(env, paragraphs));
+    at(handle).begin(job, utf(env, model), utf(env, vad), utf(env, lang), utf(env, terms), utf(env, paragraphs),
+                     utf(env, detector), lowPower);
     if (microphone) at(handle).capture.begin();
   });
 }
@@ -173,7 +195,7 @@ JAVA(jbyteArray, push)(JNIEnv* env, jclass, jlong handle, jint job, jbyteArray b
 JAVA(jbyteArray, finish)(JNIEnv* env, jclass, jlong handle, jint job) {
   return guard(env, at(handle), [&] { return bytes(env, at(handle).finish(job)); });
 }
-JAVA(jbyteArray, listen)(JNIEnv* env, jobject module, jlong handle, jint job) {
+JAVA(jbyteArray, listen)(JNIEnv* env, jobject module, jlong handle, jint job, jboolean autoStop) {
   return guard(env, at(handle), [&] {
     const auto onBatches = method(env, module, "onBatches", "(I[B)V");
     const auto onClosed = method(env, module, "onCaptureClosed", "()V");
@@ -186,6 +208,6 @@ JAVA(jbyteArray, listen)(JNIEnv* env, jobject module, jlong handle, jint job) {
     }, [&] {
       env->CallVoidMethod(module, onClosed);
       if (env->ExceptionCheck()) throw std::runtime_error("E_JNI");
-    }));
+    }, autoStop));
   });
 }

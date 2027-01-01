@@ -10,8 +10,10 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <functional>
+#include <locale>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -159,7 +161,7 @@ class Engine {
   std::atomic_int owner{0};
   CancelledIds cancelled;
 
-  // Recognizes a file, or with a detector only finds its language.
+  // Recognizes a file, or finds its language. With a detector and `recognize` first one, then the other.
   struct FileJob {
     int id;
     File file;
@@ -168,6 +170,9 @@ class Engine {
     Detector detector{nullptr, tinylid_free};
     string languages{};
     std::vector<float> speech{};
+    bool recognize = false;
+    string names{};
+    size_t told = 1;  // of the result, by news()
     string result = "[";
     double share = 0;
     size_t heard = 0;
@@ -187,6 +192,17 @@ class Engine {
   size_t quiet = 0;
   bool shown = false;   // words that are not final yet
   bool spoken = false;  // final words of this session
+  bool lowPower = false;
+  bool anyWords = false, finished = false;  // of this recording; finished: the last sentence, as the engine hears it
+
+  // While the language of live audio is not known yet, its audio waits here.
+  struct Ear {
+    Detector detector;
+    string languages;
+    std::vector<float> audio{}, voice{};
+    size_t checked = 0, speech = 0, paused = 0;
+  };
+  std::unique_ptr<Ear> ear;
 
   bool ended(int id) const { return stopped || cancelled.has(id); }
   void check(int id) const { if (ended(id)) throw runtime_error("E_CANCELLED"); }
@@ -247,6 +263,62 @@ class Engine {
     paragraphs.swap(next);
   }
 
+  static Detector loadDetector(const string& path, const string& vad) {
+    const auto bytes = readSmall(path, "detector file"), voice = readSmall(vad, "vad file");
+    Detector detector(tinylid_load(bytes.data(), bytes.size()), tinylid_free);
+    if (!detector) throw runtime_error("E_MODEL detector file: not a language detector");
+    tinylid_set_threads(detector.get(), engineThreads());
+    if (tinylid_set_vad(detector.get(), voice.data(), voice.size()))
+      throw runtime_error("E_MODEL vad file: not a Silero VAD");
+    return detector;
+  }
+  struct Answer { string language; float probability = 0; };  // no language: nobody speaks
+  static Answer ask(const Detector& detector, const std::vector<float>& audio, const string& languages) {
+    char language[64]{};
+    Answer answer;
+    const auto found = tinylid_detect(detector.get(), audio.data(), audio.size(), languages.c_str(), language,
+                                      sizeof language, &answer.probability);
+    if (found < 0) throw runtime_error("E_SESSION");
+    if (found) answer.language = language;
+    return answer;
+  }
+  static string json(const Answer& a) {
+    return "\"language\":\"" + a.language + "\",\"probability\":" + decimal(a.probability);
+  }
+  // `languages`, or all of the model if it is empty.
+  string candidates(const string& languages) const {
+    if (!languages.empty()) { requireLanguages(languages); return languages; }
+    string all;
+    for (uint32_t i = 0; i < tinyasr_lang_count(model.get()); ++i) {
+      if (i) all += ',';
+      all += tinyasr_lang(model.get(), i);
+    }
+    return all;
+  }
+  static string firstOf(const string& languages) { return languages.substr(0, languages.find(',')); }
+  File newFile(const string& lang, const string& names) const {
+    char err[512]{};
+    File file(tinyasr_file_new(model.get(), lang.c_str(), beam(names), err, sizeof err), tinyasr_file_free);
+    if (!file) throw runtime_error(string("E_SESSION ") + err);
+    if (!names.empty()) tinyasr_file_set_context(file.get(), names.c_str(), nullptr, nullptr, 0);
+    return file;
+  }
+  // The language of the file is known or as good as it gets: recognizes what has waited for it.
+  void chooseForFile() {
+    const auto answer = ask(job->detector, job->speech, job->languages);
+    check(job->id);
+    job->detector.reset();
+    if (!answer.language.empty()) job->result += "[{\"type\":\"language\"," + json(answer) + "}]";
+    job->file = newFile(answer.language.empty() ? firstOf(job->languages) : answer.language, job->names);
+    const auto speech = std::exchange(job->speech, {});
+    for (size_t at = 0; at < speech.size(); at += second) recognize(&speech[at], std::min(second, speech.size() - at));
+  }
+  void recognize(const float* x, size_t n) {
+    tinyasr_file_push(job->file.get(), x, n);
+    drain();
+    report(tinyasr_file_position(job->file.get()));
+  }
+
   void report(double position) {
     if (job->seconds > 0) job->share = std::min(position / job->seconds, 1.0);
     if (job->progress && !job->progress(job->share)) throw runtime_error("E_CANCELLED");
@@ -269,14 +341,17 @@ class Engine {
       if (job->detector) {
         check(job->id);
         const float* x = floats(pcm, n);
-        job->speech.insert(job->speech.end(), x, x + std::min(n, detected - job->speech.size()));
         job->heard += n;
+        if (job->recognize) {
+          job->speech.insert(job->speech.end(), x, x + n);
+          if (job->speech.size() >= detected) chooseForFile();
+        } else {
+          job->speech.insert(job->speech.end(), x, x + std::min(n, detected - job->speech.size()));
+        }
         continue;
       }
-      tinyasr_file_push(job->file.get(), floats(pcm, n), n);
       job->heard += n;
-      drain();
-      report(tinyasr_file_position(job->file.get()));
+      recognize(floats(pcm, n), n);
     }
   }
   static int64_t samplesOf(const Recording& pcm) {
@@ -304,7 +379,8 @@ class Engine {
   void startSession() {
     char err[512]{};
     session.reset();
-    session.reset(tinyasr_session_new(model.get(), language.c_str(), nullptr, beam(terms), 0, err, sizeof err));
+    session.reset(tinyasr_session_new(model.get(), language.c_str(), nullptr, beam(terms), lowPower, err,
+                                      sizeof err));
     if (!session) throw runtime_error(string("E_SESSION ") + err);
     if (!terms.empty()) tinyasr_session_set_context(session.get(), terms.c_str(), nullptr, nullptr, 0);
     quiet = 0;
@@ -323,10 +399,76 @@ class Engine {
     quiet = 0;
     if (json.find("\"type\":\"commit\"") != string::npos) spoken = true;
     const auto partial = json.rfind("\"type\":\"partial\"");
+    const auto pause = json.rfind("\"type\":\"eou\"");
+    const auto p = pause == string::npos ? pause : json.find("\"p\":", pause);
+    if (p != string::npos) {
+      std::istringstream number(json.substr(p + 4, 32));
+      number.imbue(std::locale::classic());
+      double value = 0;
+      number >> value;
+      finished = value > 0.5;
+    }
     if (partial != string::npos) shown = json.find("\"open\":[],\"tail\":[]", partial) == string::npos;
+    anyWords |= shown || spoken;
     out += out.size() > 1 ? ",{\"offset\":" : "{\"offset\":";
     out += decimal(double(offset) / second);
     out += ",\"events\":" + json + "}";
+  }
+  void hear(string& out, const float* x, size_t n) {
+    heard += n;
+    quiet += n;
+    batch(out, tinyasr_session_push(session.get(), x, n));
+    tail.insert(tail.end(), x, x + n);
+    if (tail.size() > again) tail.erase(tail.begin(), tail.end() - again);
+    if (quiet < restartAfter) return;
+    // Words that did not change for so long are final. Without any, the start of a word may be in the tail.
+    // Paragraphs are made when a session finishes.
+    if (shown || (spoken && !paragraphs.empty())) {
+      const bool open = shown;
+      spoken = false;
+      batch(out, tinyasr_session_finish(session.get()));
+      if (open || spoken) tail.clear();
+    }
+    startSession();
+    offset = heard - int64_t(tail.size());
+    if (!tail.empty()) batch(out, tinyasr_session_push(session.get(), tail.data(), tail.size()));
+  }
+  // Asks every half a second. The less speech, the surer the answer must be: of 80 recordings in Ukrainian, one was
+  // taken for Russian. A pause after two seconds of speech, half a minute, or the end settle it.
+  void chooseForSession(string& out, bool end) {
+    auto& audio = ear->audio;
+    if (audio.empty() || (!end && audio.size() < ear->checked + second / 2)) return;
+    ear->checked = audio.size();
+    ear->voice.resize(audio.size());
+    const size_t speech = std::max<int64_t>(0, tinylid_speech(ear->detector.get(), audio.data(), audio.size(),
+                                                              ear->voice.data()));
+    ear->paused = speech > ear->speech ? 0 : ear->paused + 1;
+    if (speech > ear->speech) quiet = 0;  // somebody speaks, though there are no words yet
+    ear->speech = speech;
+    const bool full = audio.size() >= restartAfter;
+    if (!end && speech < second) {
+      // Only silence is dropped, so that a slow phone need not go through it again. Not before `autoStop` ends a
+      // recording without words: the detector does not count a very short one.
+      if (!speech && audio.size() >= 12 * second) {
+        audio.erase(audio.begin(), audio.end() - again);
+        ear->checked = audio.size();
+      }
+      if (!full || !speech) return;
+    }
+    const auto answer = ask(ear->detector, audio, ear->languages);
+    const float least = speech >= 10 * second ? 0 : speech >= 5 * second ? 0.6f : speech >= 2 * second ? 0.75f : 0.85f;
+    const bool settled = end || full || (speech >= 2 * second && ear->paused >= 3);
+    if (!settled && (answer.language.empty() || answer.probability < least)) return;
+    language = answer.language.empty() ? firstOf(ear->languages) : answer.language;
+    const auto waited = std::move(audio);
+    ear.reset();
+    offset = heard -= waited.size();
+    startSession();
+    if (!answer.language.empty()) batch(out, ("[{\"type\":\"language\"," + json(answer) + "}]").c_str());
+    for (size_t at = 0; at < waited.size(); at += second) {
+      check(owner);
+      hear(out, &waited[at], std::min(second, waited.size() - at));
+    }
   }
 public:
   CaptureBuffer capture;
@@ -342,6 +484,7 @@ public:
   void discard() {
     job.reset();
     session.reset();
+    ear.reset();
     std::vector<float>().swap(tail);
     capture.end();
     owner = 0;
@@ -359,20 +502,33 @@ public:
   void load(int id, const string& path, const string& vad) { prepare(id, path, vad); }
 
   // A recorded file in blocks. `seconds` may be an estimate and only serves the progress. After an exception
-  // call discard().
+  // call discard(). With `detector`, its file, `lang` are the languages to choose from, separated by commas; empty:
+  // those of the model. The result then begins with {"type":"language"}, unless nobody speaks in the first minute.
   void openFile(int id, const string& path, const string& vad, const string& lang, double seconds,
-                Progress progress = {}, const string& names = {}, const string& breaks = {}) {
-    if (session || job) throw runtime_error("E_BUSY");
-    requireLanguage(lang);
+                Progress progress = {}, const string& names = {}, const string& breaks = {},
+                const string& detector = {}) {
+    if (session || job || ear) throw runtime_error("E_BUSY");
+    if (detector.empty()) requireLanguage(lang);
     requireTerms(names);
     prepare(id, path, vad);
     format(breaks);
-    char err[512]{};
-    File file(tinyasr_file_new(model.get(), lang.c_str(), beam(names), err, sizeof err), tinyasr_file_free);
-    if (!file) throw runtime_error(string("E_SESSION ") + err);
-    if (!names.empty()) tinyasr_file_set_context(file.get(), names.c_str(), nullptr, nullptr, 0);
+    auto file = detector.empty() ? newFile(lang, names) : File(nullptr, tinyasr_file_free);
     job.reset(new FileJob{id, std::move(file), seconds, std::move(progress)});
+    job->recognize = true;
+    if (!detector.empty()) {
+      job->languages = candidates(lang);
+      job->detector = loadDetector(detector, vad);
+      job->names = names;
+    }
     report(0);
+  }
+  // The words that came since the last call, in the format of the result; "" if none did. Also valid inside the
+  // progress callback. The result of closeFile() has all of them.
+  string news() {
+    if (!job || job->result.size() == job->told) return {};
+    const auto from = job->told == 1 ? 1 : job->told + 1;  // after a comma
+    job->told = job->result.size();
+    return "[" + job->result.substr(from) + "]";
   }
   // The recognized share of the file, 0 to 1.
   double share() const { return job ? job->share : 0; }
@@ -393,9 +549,10 @@ public:
     feed16k(job->pcm.data(), job->pcm.size());
   }
   string closeFile() {
-    if (!job || !job->file) throw runtime_error("E_SESSION");
+    if (!job || !job->recognize) throw runtime_error("E_SESSION");
     flushResampler();
     if (!job->heard) throw runtime_error("E_PCM");
+    if (job->detector) chooseForFile();
     tinyasr_file_finish(job->file.get());
     drain();
     report(job->seconds > 0 ? job->seconds : 1);  // the engine's position stops before trailing silence
@@ -406,11 +563,12 @@ public:
     return result;
   }
   string run(const string& path, const string& vad, const string& lang, const string& pcm,
-             const Progress& progress = {}, int id = 0, const string& names = {}, const string& breaks = {}) try {
+             const Progress& progress = {}, int id = 0, const string& names = {}, const string& breaks = {},
+             const string& detector = {}) try {
     check(id);
     Recording recording(pcm);
     const auto samples = samplesOf(recording);
-    openFile(id, path, vad, lang, samples / double(second), progress, names, breaks);
+    openFile(id, path, vad, lang, samples / double(second), progress, names, breaks, detector);
     feedAll(recording, samples);
     return closeFile();
   } catch (...) {
@@ -421,34 +579,24 @@ public:
   // Which of `languages`, separated by commas, a file is in. As a file above, but feed() only while it wants more.
   // Needs no model, and the detector is freed at the end: loading it takes 20 ms.
   void openDetection(int id, const string& path, const string& vad, const string& languages) {
-    if (session || job) throw runtime_error("E_BUSY");
+    if (session || job || ear) throw runtime_error("E_BUSY");
     requireLanguages(languages);
     check(id);
-    const auto bytes = readSmall(path, "detector file"), voice = readSmall(vad, "vad file");
-    Detector detector(tinylid_load(bytes.data(), bytes.size()), tinylid_free);
-    if (!detector) throw runtime_error("E_MODEL detector file: not a language detector");
-    tinylid_set_threads(detector.get(), engineThreads());
-    if (tinylid_set_vad(detector.get(), voice.data(), voice.size()))
-      throw runtime_error("E_MODEL vad file: not a Silero VAD");
+    auto detector = loadDetector(path, vad);
     job.reset(new FileJob{id, File(nullptr, tinyasr_file_free), 0, {}});
     job->detector = std::move(detector);
     job->languages = languages;
   }
-  bool wants() const { return job && (!job->detector || job->speech.size() < detected); }
+  bool wants() const { return job && (job->recognize || job->speech.size() < detected); }
   // {"language":"uk","probability":0.93}, or null without speech.
   string closeDetection() {
-    if (!job || !job->detector) throw runtime_error("E_SESSION");
+    if (!job || job->recognize) throw runtime_error("E_SESSION");
     flushResampler();
     if (job->speech.empty()) throw runtime_error("E_PCM");
-    char language[64]{};
-    float probability = 0;
-    const auto found = tinylid_detect(job->detector.get(), job->speech.data(), job->speech.size(),
-                                      job->languages.c_str(), language, sizeof language, &probability);
-    if (found < 0) throw runtime_error("E_SESSION");
+    const auto answer = ask(job->detector, job->speech, job->languages);
     check(job->id);
     job.reset();
-    if (!found) return "null";
-    return string("{\"language\":\"") + language + "\",\"probability\":" + decimal(probability) + "}";
+    return answer.language.empty() ? "null" : "{" + json(answer) + "}";
   }
   string detect(int id, const string& path, const string& vad, const string& languages, const string& pcm) try {
     check(id);
@@ -463,60 +611,60 @@ public:
   }
 
   // Live audio. push() and finish() return a JSON array of batches. After an exception call discard().
+  // `detector` as in openFile(): the words come once the language is known. `saving`: fewer drafts for less work.
   void begin(int id, const string& path, const string& vad, const string& lang, const string& names = {},
-             const string& breaks = {}) {
-    if (session || job) throw runtime_error("E_BUSY");
-    requireLanguage(lang);
+             const string& breaks = {}, const string& detector = {}, bool saving = false) {
+    if (session || job || ear) throw runtime_error("E_BUSY");
+    if (detector.empty()) requireLanguage(lang);
     requireTerms(names);
     prepare(id, path, vad);
     format(breaks);
     language = lang;
     terms = names;
+    lowPower = saving;
     heard = offset = 0;
-    startSession();
+    quiet = 0;
+    anyWords = finished = false;
+    if (detector.empty()) startSession();
+    else ear.reset(new Ear{loadDetector(detector, vad), candidates(lang)});
     owner = id;
   }
   string push(int id, const int16_t* pcm, size_t count) {
     check(id);
-    if (!session || owner != id) throw runtime_error("E_SESSION");
+    if ((!session && !ear) || owner != id) throw runtime_error("E_SESSION");
     if (!pcm || !count) throw runtime_error("E_PCM");
     string out = "[";
     for (size_t n; count; pcm += n, count -= n) {
       n = std::min(count, second);
       check(id);
       const float* x = floats(pcm, n);
+      if (!ear) {
+        hear(out, x, n);
+        continue;
+      }
       heard += n;
       quiet += n;
-      batch(out, tinyasr_session_push(session.get(), x, n));
-      tail.insert(tail.end(), x, x + n);
-      if (tail.size() > again) tail.erase(tail.begin(), tail.end() - again);
-      if (quiet < restartAfter) continue;
-      // Words that did not change for so long are final. Without any, the start of a word may be in the tail.
-      // Paragraphs are made when a session finishes.
-      if (shown || (spoken && !paragraphs.empty())) {
-        const bool open = shown;
-        spoken = false;
-        batch(out, tinyasr_session_finish(session.get()));
-        if (open || spoken) tail.clear();
-      }
-      startSession();
-      offset = heard - int64_t(tail.size());
-      if (!tail.empty()) batch(out, tinyasr_session_push(session.get(), tail.data(), tail.size()));
+      ear->audio.insert(ear->audio.end(), x, x + n);
+      chooseForSession(out, false);
     }
     return out += ']';
   }
   string finish(int id) {
     check(id);
-    if (!session || owner != id) throw runtime_error("E_SESSION");
+    if ((!session && !ear) || owner != id) throw runtime_error("E_SESSION");
     string out = "[";
-    batch(out, tinyasr_session_finish(session.get()));
+    if (ear) chooseForSession(out, true);
+    if (session) batch(out, tinyasr_session_finish(session.get()));
     discard();
     return out += ']';
   }
   // Recognizes what others put into `capture` until it is closed. `emit` gets the batches of every step; the result
   // has the last ones and the reason of the end. `closed` runs once `capture` is closed, before the rest is
   // recognized: the microphone need not stay on for that.
-  string listen(int id, const std::function<void(const string&)>& emit, std::function<void()> closed = {}) {
+  // `autoStop` ends it after the last word: after 1.5 s if the sentence sounded finished, else after 4; or after 10 s
+  // without any word. None of 80 read sentences was cut off so.
+  string listen(int id, const std::function<void(const string&)>& emit, std::function<void()> closed = {},
+                bool autoStop = false) {
     const auto tell = [&] { if (auto f = std::exchange(closed, nullptr)) f(); };
     std::vector<int16_t> block(second);
     // A tenth of a second at a time; more after a delay, so that a slow phone sends fewer, larger updates.
@@ -524,6 +672,7 @@ public:
       if (capture.closed()) tell();
       const auto news = push(id, block.data(), n);
       if (news != "[]") emit(news);
+      if (autoStop && quiet >= (!anyWords ? 10 * second : finished && !shown ? second * 3 / 2 : 4 * second)) capture.close("silence");
     }
     check(id);
     tell();

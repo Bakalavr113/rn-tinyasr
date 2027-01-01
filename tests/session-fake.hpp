@@ -12,6 +12,8 @@ struct FakeSession {
   std::atomic_int count{0};       // samples heard, readable from other threads
   std::vector<float> heard;       // by the current session
   uint32_t beam = 0;              // of the current session
+  int lowCpu = 0;
+  std::string language;
   std::string terms;
   std::function<std::string(size_t)> push;
   std::string last = R"([{"type":"commit","words":[{"text":"a"}]}])";  // what a finish answers
@@ -28,9 +30,12 @@ inline const char* answer(tinyasr_session* s, std::string json) {
   s->borrowed = std::move(json);
   return s->borrowed.c_str();
 }
-tinyasr_session* tinyasr_session_new(const tinyasr_models*, const char*, double (*)(), uint32_t beam, int, char*, size_t) {
+tinyasr_session* tinyasr_session_new(const tinyasr_models*, const char* language, double (*)(), uint32_t beam, int lowCpu, char*,
+                                     size_t) {
   auto s = new tinyasr_session;  // may throw in jni.cpp
   fakeSession.beam = beam;
+  fakeSession.lowCpu = lowCpu;
+  fakeSession.language = language;
   fakeSession.terms.clear();
   ++fakeSession.active;
   ++fakeSession.created;

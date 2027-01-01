@@ -1,7 +1,7 @@
 # TinyASR example
 
 Two screens to try the library. **Speech**: listen to the microphone with partial and final words, recognize a file
-or the bundled Ukrainian recording with progress and cancel, find the language of a file, load and release the model,
+or the bundled Ukrainian recording with progress and cancel, find the language of a file, let the model choose the language, stop by itself after the last word, load and release the model,
 copy the text or subtitles and measure the speed. **Models**: download, cancel, delete and use models of other languages. Expo development build with the library's config plugin, New Architecture. It does not run in Expo Go.
 
 ## Requirements

@@ -2,7 +2,9 @@
 #include "Engine.hpp"
 #include "session-fake.hpp"
 #include "detector-fake.hpp"
+#include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +57,8 @@ void tinyasr_free(tinyasr_models* m) {
   delete m;
 }
 void tinyasr_set_threads(tinyasr_models* m, uint32_t n) { assert(m && fake.files == 0); fake.threads = n; }
+uint32_t tinyasr_lang_count(const tinyasr_models* m) { assert(m); return 3; }
+const char* tinyasr_lang(const tinyasr_models*, uint32_t i) { const char* all[] = {"en", "ru", "uk"}; return all[i]; }
 int tinyasr_set_para_file(tinyasr_models* m, const char* path, char* err, size_t n) {
   assert(m);
   assert(fake.files == 0);
@@ -812,6 +816,253 @@ static void detectsFromTheFirstMinuteOnly() {
   for (const char* file : {"lid", "lidvad", "badfile", "none"}) std::remove(file);
 }
 
+static const std::string kLanguage = R"([{"type":"language","language":"uk","probability":0.8750}])";
+struct DetectorFiles {
+  DetectorFiles() { std::ofstream("lid") << "detector"; std::ofstream("vad") << "vad"; }
+  ~DetectorFiles() { std::remove("lid"); std::remove("vad"); }
+};
+static void tellsTheWordsOfAFileOnTheWay() {
+  fake = {};
+  tiny::Engine e;
+  const std::vector<int16_t> second(16000);
+  assert(e.news().empty());
+  e.openFile(1, "a", "vad", "uk", 3);
+  assert(e.news().empty());
+  e.feed(second.data(), second.size());
+  assert(e.news() == "[" + kPiece + "]");
+  assert(e.news().empty());
+  fake.perPush = 2;
+  e.feed(second.data(), second.size());
+  assert(e.news() == "[" + kPiece + "," + kPiece + "]");
+  e.feed(second.data(), second.size());
+  assert(e.closeFile() == pieces(6));  // all of them, told or not
+  // Every piece is there when the progress is told.
+  fake = {};
+  std::string all;
+  run(e, 3 * 32000, "a", "vad", [&](double) { all += e.news(); return true; });
+  assert(all == "[" + kPiece + "][" + kPiece + "][" + kPiece + "][" + kPiece + "]");
+}
+static void findsTheLanguageOfAFileBeforeItsWords() {
+  DetectorFiles files;
+  const std::vector<int16_t> second(16000, 16384);
+  for (size_t seconds : {2, 90}) {
+    fake = {};
+    fakeDetector = {};
+    tiny::Engine e;
+    e.openFile(1, "a", "vad", "", double(seconds), {}, "Durov", "p.tpar", "lid");
+    for (size_t i = 0; i < seconds; ++i) { assert(e.wants()); e.feed(second.data(), second.size()); }
+    const auto out = e.closeFile();
+    assert(out.find("[" + kLanguage + "," + kPiece) == 0);
+    assert(fakeDetector.candidates == "en,ru,uk");  // those of the model
+    assert(fakeDetector.heard == std::min<size_t>(seconds, 60) * 16000);
+    assert(fakeDetector.asked == 1 && fakeDetector.active == 0);
+    assert(fake.lang == "uk" && fake.terms == "Durov" && fake.beam == 4);
+    assert(fake.heard.size() == seconds * 16000);  // nothing is lost, nothing is heard twice
+  }
+  // Nobody speaks: the first language, and no answer.
+  fake = {};
+  fakeDetector = {};
+  fakeDetector.result = 0;
+  tiny::Engine e;
+  write(std::string(32000, '\0'));
+  assert(e.run("a", "vad", "ru,uk", "test.pcm", {}, 1, {}, {}, "lid") == pieces(2));
+  assert(fake.lang == "ru" && fakeDetector.candidates == "ru,uk");
+  fails("E_MODEL detector file: cannot read", [&] { e.run("a", "vad", "", "test.pcm", {}, 2, {}, {}, "gone"); });
+  fails("E_SESSION expected one language", [&] { e.run("a", "vad", "", "test.pcm", {}, 3); });
+  e.cancel(4);
+  fails("E_CANCELLED", [&] { e.run("a", "vad", "", "test.pcm", {}, 4, {}, {}, "lid"); });
+}
+static void choosesTheLanguageOnceItIsSure() {
+  DetectorFiles files;
+  const std::vector<int16_t> half(8000, 16384);
+  struct Case { float probability; int halves; };  // the more speech, the less is asked for
+  for (const auto& c : {Case{0.9f, 2}, Case{0.8f, 4}, Case{0.7f, 10}, Case{0.1f, 20}}) {
+    fake = {};
+    fakeSession = {};
+    fakeDetector = {};
+    fakeDetector.probability = c.probability;
+    tiny::Engine e;
+    e.begin(1, "a", "vad", "", "Durov", {}, "lid", true);
+    assert(e.live() == 1 && fakeSession.created == 0);
+    fakeSession.push = [](size_t) { return std::string("[]"); };
+    for (int i = 1; i < c.halves; ++i) assert(e.push(1, half.data(), half.size()) == "[]");
+    assert(fakeSession.created == 0);
+    const auto out = e.push(1, half.data(), half.size());
+    assert(out.find("\"language\":\"uk\"") != std::string::npos);
+    assert(fakeSession.created == 1 && fakeSession.language == "uk" && fakeSession.terms == "Durov");
+    assert(fakeSession.lowCpu == 1 && fakeDetector.active == 0);
+    assert(fakeSession.heard.size() == c.halves * 8000u);  // from the first sample on
+    e.push(1, half.data(), half.size());
+    assert(fakeSession.heard.size() == (c.halves + 1) * 8000u);
+    assert(e.finish(1) == "[" + batchAt("0.0000", kPiece) + "]");
+  }
+}
+static void choosesTheLanguageAtThePauseOrTheEnd() {
+  DetectorFiles files;
+  const std::vector<int16_t> half(8000);
+  for (bool pause : {true, false}) {
+    fake = {};
+    fakeSession = {};
+    fakeDetector = {};
+    fakeDetector.probability = 0.3f;
+    fakeDetector.speech = [](size_t n) { return std::min<size_t>(n, 40000); };
+    tiny::Engine e;
+    e.begin(1, "a", "vad", "uk,en", {}, {}, "lid");
+    std::string out;
+    for (int i = 0; i < (pause ? 9 : 6); ++i) out += e.push(1, half.data(), half.size());
+    assert((out.find("language") != std::string::npos) == pause);
+    out += e.finish(1);
+    assert(out.find("\"probability\":0.3000") != std::string::npos && out.find(kPiece) != std::string::npos);
+    assert(fakeSession.heard.size() == (pause ? 9 : 6) * 8000u);
+    assert(e.live() == 0);
+  }
+  // Silence before the first word is not kept, and the times stay right.
+  fake = {};
+  fakeSession = {};
+  fakeDetector = {};
+  fakeDetector.speech = [](size_t) { return size_t(0); };
+  tiny::Engine e;
+  e.begin(1, "a", "vad", "", {}, {}, "lid");
+  for (int i = 0; i < 200; ++i) assert(e.push(1, half.data(), half.size()) == "[]");
+  fakeDetector.speech = [](size_t n) { return n; };
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  const auto out = e.push(1, half.data(), half.size());
+  assert(out.find(kLanguage) != std::string::npos);
+  assert(fakeSession.heard.size() <= 31 * 16000);
+  const double offset = std::stod(out.substr(out.find("offset\":") + 8));
+  assert(offset == 100.5 - fakeSession.heard.size() / 16000.);
+  e.discard();
+  // Nobody speaks at all: no words in no language.
+  fakeDetector.speech = [](size_t) { return size_t(0); };
+  fakeDetector.result = 0;
+  fakeSession.last = "[]";
+  for (int halves : {0, 3}) {
+    e.begin(2, "a", "vad", "", {}, {}, "lid");
+    fails("E_BUSY", [&] { e.begin(3, "a", "vad", "uk"); });
+    for (int i = 0; i < halves; ++i) e.push(2, half.data(), half.size());
+    assert(e.finish(2) == "[]");
+    assert(e.live() == 0);
+    assert(fakeSession.active == 0);
+    assert(fakeDetector.active == 0);
+  }
+  e.begin(4, "a", "vad", "", {}, {}, "lid");
+  e.discard();
+  assert(fakeDetector.active == 0);
+  assert(e.live() == 0);
+}
+static void stopsByItselfAfterTheLastWord() {
+  const std::string done = R"([{"type":"commit","words":[{"text":"a"}]},{"type":"eou","at":1.5,"p":0.93}])";
+  const std::string open = R"([{"type":"partial","open":[{"text":"a"}],"tail":[]},{"type":"eou","at":1.5,"p":0.07}])";
+  struct Case { std::string news; double quiet; };
+  for (const auto& c : {Case{done, 1.5}, Case{open, 4}, Case{"[]", 10}}) for (bool autoStop : {true, false}) {
+    tiny::Engine e;
+    begin(e, 1);
+    e.capture.begin();
+    int pushes = 0;
+    int newsAt = 0;
+    fakeSession.push = [&](size_t) {
+      if (++pushes != 5) return std::string("[]");
+      if (c.news != "[]") newsAt = fakeSession.count;
+      return c.news;
+    };
+    std::thread microphone([&] {
+      const std::vector<int16_t> tenth(1600);
+      for (int i = 0; i < 200 && !e.capture.closed(); ++i) {
+        while (fakeSession.count + 16000 < i * 1600 && !e.capture.closed()) std::this_thread::yield();
+        e.capture.push(tenth.data(), tenth.size());
+      }
+      e.capture.close("stopped");
+    });
+    int closed = 0;
+    const auto end = e.listen(1, [](const std::string&) {}, [&] { ++closed; }, autoStop);
+    microphone.join();
+    assert(closed == 1);
+    assert(end.find(autoStop ? R"({"reason":"silence")" : R"({"reason":"stopped")") == 0);
+    if (!autoStop) { assert(fakeSession.count == 320000); continue; }
+    const double quiet = (fakeSession.count - newsAt) / 16000.;
+    assert(quiet >= c.quiet);
+    assert(quiet <= c.quiet + 2.2);  // the last block and what waited in the buffer
+  }
+}
+// Pushes tenths of a second until the recording ends by itself; how many seconds that took.
+static double stopsAfter(tiny::Engine& e, int id) {
+  e.capture.begin();
+  std::atomic<int> taken{0};
+  std::thread microphone([&] {
+    const std::vector<int16_t> tenth(1600);
+    for (int i = 0; i < 400 && !e.capture.closed(); ++i) {
+      e.capture.push(tenth.data(), tenth.size());
+      ++taken;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    e.capture.close("stopped");
+  });
+  const auto end = e.listen(id, [](const std::string&) {}, {}, true);
+  microphone.join();
+  assert(end.find(R"({"reason":"silence")") == 0);
+  return taken / 10.;
+}
+static void waitsForASpeakerWhoseLanguageIsUnclear() {
+  DetectorFiles files;
+  fake = {};
+  fakeSession = {};
+  fakeDetector = {};
+  fakeDetector.probability = 0.3f;
+  // Silence for 8.5 s, then 4 s of speech in no clear language.
+  size_t last = 0, heard = 0;
+  fakeDetector.speech = [&](size_t n) {
+    heard += n > last ? n - last : 8000;  // silence is dropped from the front
+    last = n;
+    return heard <= 136000 ? size_t(0) : std::min<size_t>({heard - 136000, 64000, n});
+  };
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  tiny::Engine e;
+  e.begin(1, "a", "vad", "", {}, {}, "lid");
+  assert(stopsAfter(e, 1) >= 13);
+}
+static void keepsAShortWordBeforeALongSilence() {
+  DetectorFiles files;
+  fake = {};
+  fakeSession = {};
+  fakeDetector = {};
+  fakeDetector.speech = [](size_t n) { return std::min<size_t>(n, 12800); };
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  tiny::Engine e;
+  e.begin(1, "a", "vad", "", {}, {}, "lid");
+  const std::vector<int16_t> half(8000);
+  for (int i = 0; i < 70; ++i) e.push(1, half.data(), half.size());
+  assert(fakeSession.created >= 1);
+  assert(fakeSession.count >= 35 * 16000);
+}
+// The detector does not count a word under a quarter of a second as speech.
+static void keepsAWordTooShortForTheDetector() {
+  DetectorFiles files;
+  fake = {};
+  fakeSession = {};
+  fakeDetector = {};
+  fakeDetector.speech = [](size_t) { return size_t(0); };
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  tiny::Engine e;
+  e.begin(1, "a", "vad", "", {}, {}, "lid");
+  const std::vector<int16_t> half(8000);
+  for (int i = 0; i < 21; ++i) e.push(1, half.data(), half.size());
+  e.finish(1);
+  assert(fakeSession.count == 21 * 8000);
+}
+static void waitsLongerOnceTheNextSentenceBegan() {
+  fakeSession = {};
+  tiny::Engine e;
+  begin(e, 1);
+  int pushes = 0;
+  fakeSession.push = [&](size_t) {
+    ++pushes;
+    if (pushes == 2) return std::string(R"([{"type":"commit","words":[{"text":"a"}]},{"type":"eou","at":1.5,"p":0.93}])");
+    if (pushes == 4) return std::string(R"([{"type":"partial","open":[{"text":"b"}],"tail":[]}])");
+    return std::string("[]");
+  };
+  assert(stopsAfter(e, 1) >= 4);
+}
+
 int main() {
   neverWaitsForAPipe();
   acceptsRegularFilesOnly();
@@ -849,5 +1100,14 @@ int main() {
   losesParagraphsBeforeWords();
   detectsTheLanguage();
   detectsFromTheFirstMinuteOnly();
+  tellsTheWordsOfAFileOnTheWay();
+  findsTheLanguageOfAFileBeforeItsWords();
+  choosesTheLanguageOnceItIsSure();
+  choosesTheLanguageAtThePauseOrTheEnd();
+  stopsByItselfAfterTheLastWord();
+  waitsForASpeakerWhoseLanguageIsUnclear();
+  keepsAShortWordBeforeALongSilence();
+  keepsAWordTooShortForTheDetector();
+  waitsLongerOnceTheNextSentenceBegan();
   std::puts("engine: all cases ran");
 }

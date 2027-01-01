@@ -50,11 +50,14 @@ static RCTPromiseResolveBlock ok(Pending r) {
 static RCTPromiseRejectBlock no(Pending r) {
   return ^(NSString *c, NSString *text, NSError *) { r->settle([NSString stringWithFormat:@"%@ | %@", c, text]); };
 }
-static NSString *terms = @"", *paragraphs = @"";  // of the next calls
+static NSString *terms = @"", *paragraphs = @"", *detector = @"";  // of the next calls
+static BOOL lowPower = NO, autoStop = NO, stream = NO;
+static NSString *vad() { return detector.length ? @"voice" : @"vad"; }
 static Pending run(RNTinyASR *m, NSString *path, NSString *model = @"model", NSString *language = @"uk",
                    BOOL decode = NO) {
   auto r = pending();
-  [m transcribe:model vad:@"vad" language:language terms:terms paragraphs:paragraphs path:path id:++lastId decode:decode resolve:ok(r) reject:no(r)];
+  [m transcribe:model vad:vad() language:language terms:terms paragraphs:paragraphs detector:detector path:path
+             id:++lastId decode:decode stream:stream resolve:ok(r) reject:no(r)];
   return r;
 }
 static Pending load(RNTinyASR *m, NSString *model) {
@@ -64,7 +67,8 @@ static Pending load(RNTinyASR *m, NSString *model) {
 }
 static Pending begin(RNTinyASR *m, int job, NSString *language = @"uk") {
   auto r = pending();
-  [m begin:job model:@"model" vad:@"vad" language:language terms:terms paragraphs:paragraphs resolve:ok(r) reject:no(r)];
+  [m begin:job model:@"model" vad:vad() language:language terms:terms paragraphs:paragraphs detector:detector
+  lowPower:lowPower resolve:ok(r) reject:no(r)];
   return r;
 }
 static Pending push(RNTinyASR *m, int job, NSString *pcm = @"AAA=") {
@@ -79,7 +83,8 @@ static Pending finish(RNTinyASR *m, int job) {
 }
 static Pending listen(RNTinyASR *m, int job) {
   auto r = pending();
-  [m listen:job model:@"model" vad:@"vad" language:@"uk" terms:terms paragraphs:paragraphs resolve:ok(r) reject:no(r)];
+  [m listen:job model:@"model" vad:vad() language:detector.length ? @"" : @"uk" terms:terms paragraphs:paragraphs
+   detector:detector lowPower:lowPower autoStop:autoStop resolve:ok(r) reject:no(r)];
   return r;
 }
 static Pending stopListening(RNTinyASR *m, int job) {
@@ -356,6 +361,102 @@ static void passesParagraphsOn() {
   }
   paragraphs = @"";
   expect(kWords, run(m, @"short.pcm"));
+  [m invalidate];
+  expectNoModel();
+}
+static std::string heard(const char *probability) {
+  return std::string("[{\"type\":\"language\",\"language\":\"uk\",\"probability\":") + probability + "}]";
+}
+static void speakZeros(size_t n) { const std::vector<int16_t> zeros(n); speak(zeros.data(), n); }
+static void findsTheLanguageAndThenTheWords() {
+  RNTinyASR *m = [RNTinyASR new];
+  detector = @"detector";
+  const std::string words = "," + std::string(kWords).substr(1), partial = std::string(kPartial).substr(1);
+  for (NSString *path in @[@"long.pcm", @"long.wav"])
+    expect("[" + heard("0.6000") + words, run(m, path, @"model", @"", [path hasSuffix:@"wav"]));
+  expect("[" + heard("0.0100") + words, run(m, @"short.pcm", @"model", @"uk,no-Bokmål"));
+  // Ten seconds are enough in any case; the audio before is not lost.
+  expect("true", begin(m, 580, @""));
+  NSString *second = [[NSMutableData dataWithLength:32000] base64EncodedStringWithOptions:0];
+  for (int i = 1; i < 10; ++i) expect("[]", push(m, 580, second));
+  expect("[{\"offset\":0.0000,\"events\":" + heard("0.1000") + "}," + partial, push(m, 580, second));
+  expect(final(100), finish(m, 580));
+  takeEvents();
+  auto r = listen(m, 583);
+  takeEvents(1);
+  speakZeros(1600);
+  expect("true", stopListening(m, 583));
+  expect("{\"reason\":\"stopped\",\"batches\":[{\"offset\":0.0000,\"events\":" + heard("0.0010") + "}," +
+         partial.substr(0, partial.size() - 1) + "," + final(1).substr(1) + "}", r);
+  detector = @"missing";
+  const std::string why = "E_ASR | E_MODEL detector file: cannot read";
+  expect(why, run(m, @"long.wav", @"model", @"", YES));
+  expect(why, run(m, @"short.pcm", @"model", @""));
+  expect(why, begin(m, 581, @""));
+  expect(why, listen(m, 584));
+  detector = @"detector";
+  expect("true", begin(m, 582, @""));
+  expect("E_BUSY | Busy", run(m, @"short.pcm"));
+  expect("true", cancel(m, 582));
+  detector = @"";
+  expect(kWords, run(m, @"short.pcm"));
+  [m invalidate];
+  expectNoModel();
+  check(fake_objects() == 0, "a detector stayed in memory");
+}
+static void tellsTheWordsOfAFileOnTheWay() {
+  RNTinyASR *m = [RNTinyASR new];
+  for (NSString *path in @[@"long.pcm", @"long.wav"]) for (BOOL told : {NO, YES}) {
+    takeEvents();
+    stream = told;
+    detector = @"detector";
+    expect("[" + heard("0.6000") + "," + std::string(kWords).substr(1), run(m, path, @"model", @"", [path hasSuffix:@"wav"]));
+    std::string words;
+    for (const auto &e : takeEvents())
+      if (!e.find(std::to_string(lastId) + " words ")) words += e.substr(e.find('['));
+    check((words.find("[" + heard("0.6000") + "]") == 0) == told, "told otherwise");
+  }
+  stream = NO;
+  detector = @"";
+  [m invalidate];
+  expectNoModel();
+}
+static void stopsByItself() {
+  RNTinyASR *m = [RNTinyASR new];
+  int job = 590;
+  for (BOOL wanted : {YES, NO}) {
+    autoStop = wanted;
+    takeEvents();
+    auto r = listen(m, ++job);
+    takeEvents(1);
+    speakZeros(1600);
+    takeEvents(1);
+    speakZeros(160);  // with the next push: not the one that ends the sentence
+    for (int i = 0; i < 45; ++i) speakZeros(1600);
+    if (wanted) {
+      check(!r->get().find("{\"reason\":\"silence\""), "another reason");
+    } else {
+      usleep(50000);
+      check(r->settled == 0, "stopped unasked");
+      expect("true", stopListening(m, job));
+      r->get();
+    }
+    check(microphones == 0, "the microphone stayed on");
+  }
+  autoStop = NO;
+  lowPower = YES;
+  const auto low = [](std::string s) {
+    const std::string word = "Привіт 🙂";
+    return s.replace(s.find(word), word.size(), "low power");
+  };
+  expect("true", begin(m, 595));
+  expect(low(final(0)), finish(m, 595));
+  takeEvents();
+  auto r = listen(m, 596);
+  takeEvents(1);
+  expect("true", stopListening(m, 596));
+  expect(low(ended("stopped", 0)), r);
+  lowPower = NO;
   [m invalidate];
   expectNoModel();
 }
@@ -760,6 +861,9 @@ int main() {
     passesTermsOn();
     passesParagraphsOn();
     detectsTheLanguage();
+    findsTheLanguageAndThenTheWords();
+    tellsTheWordsOfAFileOnTheWay();
+    stopsByItself();
     downloadsModels();
     sharesAndCancelsDownloads();
     downloadsBesideTheRecognition();
@@ -768,10 +872,11 @@ int main() {
       RNTinyASR *quick = [RNTinyASR new];
       auto a = run(quick, @"short.pcm", @"bad"), b = i % 2 ? unload(quick) : begin(quick, 9000 + i);
       if (i % 3 == 0) usleep(1000);
-      if (i % 5 == 0) cancel(quick, 9000 + i);
+      const auto c = i % 5 ? nullptr : cancel(quick, 9000 + i);
       [quick invalidate];
       quick = nil;
       a->get(); b->get();
+      if (c) c->get();  // else its answer may come while the process ends
       if (a->settled != 1 || b->settled != 1) { std::fprintf(stderr, "reload %d\n", i); return 1; }
     }
     expectNoModel();
