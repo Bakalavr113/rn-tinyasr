@@ -14,7 +14,7 @@ Not to be confused with `react-native-tinyasr` on npm, a separate project by ano
 
 The recognizer is [TinyASR](https://github.com/dkaraush/tinyasr). One model knows English, Russian and Ukrainian and takes 39 MB; [36 others](#models) cover about 70 more languages.
 
-> **Status: early.** Files and pushed audio are tested on an iPhone 14 Pro, an iOS simulator and an Android emulator. Live speech, and leaving the app during a recording, were tried by hand on the iPhone. Not tried yet: a physical Android phone, and calls or headphones during a recording. See [Platforms](#platforms).
+> **Status: early.** This version is tested on an iOS simulator and an Android emulator; version 0.2.0 also on an iPhone 14 Pro, with live speech by hand. Not tried yet: a physical Android phone, and calls or headphones during a recording. See [Platforms](#platforms).
 
 ## Installation
 
@@ -24,6 +24,8 @@ You need React Native 0.80 or newer with the New Architecture.
 npm install rn-tinyasr
 npx pod-install                     # iOS without Expo
 ```
+
+With Expo, add the [config plugin](#expo) and skip the rest of this section.
 
 Rebuild the app afterwards. The library has native code, so it does not run in Expo Go.
 
@@ -152,17 +154,17 @@ Every rejection is a `TinyASRError`. `code` is `E_BUSY` or `E_ASR`; `reason` say
 
 ## Expo
 
-Use a [development build](https://docs.expo.dev/develop/development-builds/introduction/). No config plugin is needed; `app.json` covers everything:
+Use a [development build](https://docs.expo.dev/develop/development-builds/introduction/) and add the config plugin to `app.json`:
 
 ```json
 {
   "expo": {
-    "ios": {"infoPlist": {"NSMicrophoneUsageDescription": "Your speech is recognized on this device."}},
-    "android": {"permissions": ["android.permission.RECORD_AUDIO"]},
-    "plugins": [["expo-build-properties", {"android": {"buildArchs": ["arm64-v8a", "x86_64"]}}]]
+    "plugins": [["rn-tinyasr", {"microphone": "Your speech is recognized on this device."}]]
   }
 }
 ```
+
+It builds Android only for the architectures the engine has. `microphone` is the text iOS shows when it asks; with it the plugin also adds the Android permission. Leave it out if you do not use `startListening()`: `"plugins": ["rn-tinyasr"]`. Run `npx expo prebuild` after a change.
 
 [example/](https://github.com/Bakalavr113/rn-tinyasr/tree/main/example) is a complete Expo app.
 
@@ -229,15 +231,14 @@ The model stays in memory after the first call. Call `release()` when you do not
 | | Supported | Tested for this version |
 |---|---|---|
 | React Native | 0.80 or newer | 0.88.2 (Expo 58) |
-| iOS | 15.6 or newer, arm64 | iPhone 14 Pro (iOS 27.2.1) and iOS 26.1 simulator, release builds. Live speech and leaving the app tried by hand on the iPhone; calls and headphones during a recording not tried on a device |
-| iOS simulator | Apple silicon | yes |
-| Android | API 24 or newer, arm64-v8a and x86_64 | Android 15 emulator, release build with R8: files (WAV, M4A, MP3), pushed audio, and starting and stopping the microphone with silence. **No physical phone, and x86_64 not run** |
+| iOS | 15.6 or newer, arm64 | iOS 26.1 simulator on Apple silicon, release build: files (WAV and PCM), pushed audio, downloading, cancelling and deleting models. **Not on an iPhone**; 0.2.0 was, on an iPhone 14 Pro with live speech |
+| Android | API 24 or newer, arm64-v8a and x86_64 | Android 15 arm64 emulator, release build with R8: the same. **No physical phone, and x86_64 not run** |
 
 Not supported: Intel simulators, 32-bit Android, the old architecture, the web.
 
 ## Performance
 
-Measured with one 4.8 s Ukrainian recording, beam 1. iOS uses the fast cores of the phone, 2 on an iPhone 14 Pro; Android uses one thread.
+Measured with version 0.2.0 and one 4.8 s Ukrainian recording, beam 1. iOS uses the fast cores of the phone, 2 on an iPhone 14 Pro; Android uses one thread.
 
 | | Setup | Median time | Speed |
 |---|---|---|---|

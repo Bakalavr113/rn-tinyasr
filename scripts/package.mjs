@@ -17,7 +17,7 @@ const libraries = {
   'vendor/TinyASR.xcframework/': ['Info.plist', 'ios-arm64/libtinyasr.a', 'ios-arm64-simulator/libtinyasr.a'],
 };
 const required = ['vendor/ENGINE_VERSION', 'vendor/include/tinyasr.h', 'package.json', 'README.md', 'LICENSE',
-  'CHANGELOG.md', 'THIRD_PARTY.md', 'TinyASR-LICENSE', 'RNTinyASR.podspec', 'scripts/models.mjs', 'scripts/models.json',
+  'CHANGELOG.md', 'THIRD_PARTY.md', 'TinyASR-LICENSE', 'RNTinyASR.podspec', 'app.plugin.js', 'scripts/models.mjs', 'scripts/models.json',
   'src/index.ts',
   'src/errors.ts', 'src/catalog.ts', 'src/microphone.ts', 'src/NativeTinyASR.ts', 'cpp/Engine.hpp', 'cpp/CaptureBuffer.hpp',
   'cpp/Resampler.hpp', 'ios/RNTinyASR.mm', 'ios/Microphone.mm', 'ios/ModelStore.h', 'ios/ModelStore.mm', 'ios/AudioDecoder.hpp', 'android/bridge.cpp',

@@ -10,7 +10,6 @@
       "supportsTablet": true,
       "bundleIdentifier": "dev.tinyasr.example",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Speech is recognized on this device. The recording is not stored.",
         "UIFileSharingEnabled": true
       }
     },
@@ -22,22 +21,14 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "dev.tinyasr.example",
-      "permissions": [
-        "android.permission.RECORD_AUDIO"
-      ]
+      "package": "dev.tinyasr.example"
     },
     "plugins": [
       "expo-asset",
       [
-        "expo-build-properties",
+        "rn-tinyasr",
         {
-          "android": {
-            "buildArchs": [
-              "arm64-v8a",
-              "x86_64"
-            ]
-          }
+          "microphone": "Speech is recognized on this device. The recording is not stored."
         }
       ]
     ],
