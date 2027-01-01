@@ -6,7 +6,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 here=$root/tests/modules
 tmp=$(mktemp -d)
 server=
-trap '[ -z "$server" ] || kill "$server"; wait "$server" 2>/dev/null; rm -rf "$tmp"' EXIT
+trap '[ -z "$server" ] || kill "$server"; wait "$server" 2>/dev/null || :; rm -rf "$tmp"' EXIT
 cd "$tmp"
 python3 "$here/server.py" & server=$!
 i=0; until [ -f port ]; do i=$((i + 1)); [ $i -lt 100 ] || { echo "no server"; exit 1; }; sleep 0.1; done
