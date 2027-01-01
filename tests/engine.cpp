@@ -1034,6 +1034,21 @@ static void keepsAShortWordBeforeALongSilence() {
   assert(fakeSession.created >= 1);
   assert(fakeSession.count >= 35 * 16000);
 }
+// The detector does not count a word under a quarter of a second as speech.
+static void keepsAWordTooShortForTheDetector() {
+  DetectorFiles files;
+  fake = {};
+  fakeSession = {};
+  fakeDetector = {};
+  fakeDetector.speech = [](size_t) { return size_t(0); };
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  tiny::Engine e;
+  e.begin(1, "a", "vad", "", {}, {}, "lid");
+  const std::vector<int16_t> half(8000);
+  for (int i = 0; i < 21; ++i) e.push(1, half.data(), half.size());
+  e.finish(1);
+  assert(fakeSession.count == 21 * 8000);
+}
 static void waitsLongerOnceTheNextSentenceBegan() {
   fakeSession = {};
   tiny::Engine e;
@@ -1092,6 +1107,7 @@ int main() {
   stopsByItselfAfterTheLastWord();
   waitsForASpeakerWhoseLanguageIsUnclear();
   keepsAShortWordBeforeALongSilence();
+  keepsAWordTooShortForTheDetector();
   waitsLongerOnceTheNextSentenceBegan();
   std::puts("engine: all cases ran");
 }

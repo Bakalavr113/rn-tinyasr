@@ -447,8 +447,9 @@ class Engine {
     ear->speech = speech;
     const bool full = audio.size() >= restartAfter;
     if (!end && speech < second) {
-      // Only silence is dropped, early: a slow phone need not go through it again.
-      if (!speech && audio.size() >= 2 * again) {
+      // Only silence is dropped, so that a slow phone need not go through it again. Not before `autoStop` ends a
+      // recording without words: the detector does not count a very short one.
+      if (!speech && audio.size() >= 12 * second) {
         audio.erase(audio.begin(), audio.end() - again);
         ear->checked = audio.size();
       }
