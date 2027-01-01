@@ -52,7 +52,7 @@ const words = await transcribe({
   language: 'uk',
   audio: 'file:///path/to/recording.m4a',
   onProgress: share => setShare(share),
-  onWords: words => setText(text => text + toText(words)), // optional: as they come, each word once
+  onWords: words => setWords(all => [...all, ...words]), // optional: as they come, each word once
 });
 console.log(words); // [{text: 'Добрий', start: 0.1, end: 0.5}, ...]
 ```
