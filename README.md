@@ -1,11 +1,12 @@
 # rn-tinyasr
 
-Speech recognition on the device for React Native. No server for your audio, no API key. The network is used for one thing: `downloadModel()`, if you call it.
+Speech recognition on the device for React Native. No server for your audio, no API key. The network is used only to download models, when you call `downloadModel()` or `downloadExtra()`.
 
 - Files: WAV, M4A, MP3 or raw PCM, with progress and cancel
 - The microphone, with partial and final words
 - Your own audio stream, pushed from JavaScript
-- Start and end time of every word
+- Start and end time of every word, and subtitles from them: SRT and WebVTT
+- The language of a recording, and paragraphs in long texts
 - Names and rare words you expect, as hints
 - Models for [94 language codes](#models), downloaded in the app or shipped with it
 - iOS and Android through one API; the engine comes compiled, so you do not need Rust
@@ -107,22 +108,80 @@ await transcribe({model, vad, language: 'uk', audio, terms: ['Ковальчук
 - In live speech a term may appear only when the sentence is recognized again, not in the first draft.
 - With `terms` the engine searches wider (beam 4 instead of 1). On a Mac, files took 1.2 times and live speech 1.4 times as long.
 
+## Which language?
+
+A recognition takes one language. If you do not know it, ask first:
+
+```ts
+import {detectLanguage, downloadExtra, downloadModel, transcribe} from 'rn-tinyasr';
+
+const {detector, vad} = await downloadExtra('detector'); // 6 MB, one file for all languages
+const found = await detectLanguage({detector, vad, audio, languages: ['uk', 'en', 'pl']});
+if (found && found.probability > 0.75)
+  await transcribe({...await downloadModel(found.language), language: found.language, audio});
+```
+
+- `languages` are the codes to choose from, by default all of `getSupportedLanguages()`. Name only those you expect: fewer make fewer mistakes.
+- It always names the likeliest one, even if the speech is in none of them. Below a `probability` of 0.75 ask the user.
+- It listens to the first minute and returns `null` if nobody speaks there. One recording, one answer: it does not find where a speaker changes the language.
+- It cannot hear a spelling. Of `uz-Latn` and `uz-Cyrl` you get the one that is first in your list.
+
+On 80 Ukrainian recordings of FLEURS, on a Mac:
+
+| Heard | Choice of | Right | Sure (0.75 or more) | Right of those |
+|---|---|---|---|---|
+| 2 s | `en`, `ru`, `uk` | 76 | 43 | 43 |
+| 5 s | `en`, `ru`, `uk` | 78 | 71 | 71 |
+| All, about 11 s | `en`, `ru`, `uk` | 79 | 72 | 72 |
+| All, about 11 s | all 94 codes | 79 | 71 | 71 |
+
+Other languages were tried with one synthetic sentence each (English, Russian, French, German, Polish, Japanese, Greek): all right, English with a probability of only 0.43.
+
+## Paragraphs
+
+```ts
+const {paragraphs} = await downloadExtra('paragraphs'); // under 1 MB
+const words = await transcribe({...files, language: 'uk', audio, paragraphs});
+const text = words.reduce((all, w) => all + (all && !w.join ? ' ' : '') + w.text, '');
+```
+
+Line breaks come as words of their own, `{text: '\n\n', join: true}` or `'\n'`. The other words stay the same. Texts under about 300 characters stay in one piece.
+
+In live speech the breaks need the whole text, so they come with the result of `stop()`, `done` or `finish()` and never through `onFinal`. After 30 seconds of silence the text before and after is divided separately. Without `paragraphs` nothing changes.
+
+Two Ukrainian recordings of 3 and 5 minutes got 5 and 7 paragraphs, most at sensible places, by our own reading. There is no measured quality.
+
+## Subtitles
+
+```ts
+import {toSrt, toVtt} from 'rn-tinyasr';
+
+const srt = toSrt(await transcribe({...files, language: 'uk', audio}));
+```
+
+Both return the text of a file. A subtitle has at most two lines of 42 characters (21 in Chinese and Japanese) and lasts 1 to 7 seconds, less if the next one comes sooner. They begin at sentences, pauses of a second and paragraphs.
+
 ## API
 
 | Function | Result |
 |---|---|
-| `transcribe({model, vad, language, audio \| pcm, terms?, onProgress?, signal?})` | `Promise<Word[]>` |
-| `createSession({model, vad, language, terms?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{push, finish, cancel}>` |
-| `startListening({model, vad, language, terms?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{stop, cancel, done}>` |
+| `transcribe({model, vad, language, audio \| pcm, terms?, paragraphs?, onProgress?, signal?})` | `Promise<Word[]>` |
+| `createSession({model, vad, language, terms?, paragraphs?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{push, finish, cancel}>` |
+| `startListening({model, vad, language, terms?, paragraphs?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{stop, cancel, done}>` |
+| `detectLanguage({detector, vad, audio \| pcm, languages?, signal?})` | `Promise<{language, probability} \| null>` |
+| `toSrt(words)`, `toVtt(words)` | The text of a subtitle file |
 | `loadModel({model, vad, signal?})` | Loads ahead of the first use; optional |
 | `downloadModel(language, onProgress?, {signal, baseUrl}?)` | `Promise<{model, vad}>` |
 | `getDownloadedModel(language)` | The same files, or `null`. No network |
 | `deleteModel(language)` | Deletes the model file, keeps the VAD |
 | `getSupportedLanguages()` | The codes for these three |
+| `downloadExtra('detector', onProgress?, {signal, baseUrl}?)` | `Promise<{detector, vad}>` |
+| `downloadExtra('paragraphs', onProgress?, {signal, baseUrl}?)` | `Promise<{paragraphs}>` |
+| `getDownloadedExtra('detector' \| 'paragraphs')` | The same files, or `null`. No network |
 | `getModelState()` | `'unloaded' \| 'loading' \| 'ready'` |
 | `release()` | Frees the model |
 
-- `Word` is `{text, start, end, join?}`. Times are in seconds. `join` means no space before this word.
+- `Word` is `{text, start, end, join?}`. Times are in seconds. `join` means no space before this word. With `paragraphs` some words are only a line break.
 - `audio` is a WAV, M4A or MP3 file. `pcm` is a headerless file of 16-bit little-endian samples, mono, 16 kHz.
 - `language` is one code of the model, such as `uk`.
 - `onProgress(progress, duration)` gets the recognized share from 0 to 1 and the length of the audio in seconds (0 if unknown).
@@ -139,7 +198,7 @@ Every rejection is a `TinyASRError`. `code` is `E_BUSY` or `E_ASR`; `reason` say
 | `E_ARGUMENT` | A path, language, URL, list of terms or sample array that cannot be right |
 | `E_BUSY` | Another transcription, session or recording is running, or the model to delete is being downloaded |
 | `E_CANCELLED` | By `cancel()`, an `AbortSignal` or a reload of the app |
-| `E_MODEL` | The model or VAD file is missing, damaged, of another version, or the VAD is over 16 MiB |
+| `E_MODEL` | The file of the model, VAD, detector or paragraphs is missing, damaged, of another version, or one of the last three is over 16 MiB |
 | `E_PCM` | The recording is missing, empty or in a format that cannot be read |
 | `E_READ` | Reading failed on the way |
 | `E_SESSION` | The language is not in the model, or the session has ended |
@@ -183,14 +242,14 @@ const files = await getDownloadedModel('fr')
 await deleteModel('fr');
 ```
 
-- It is the only function that uses the network, and only when you call it. It asks nobody: on mobile data, ask the user first.
+- Only this function and `downloadExtra()` use the network, and only when you call them. They ask nobody: on mobile data, ask the user first.
 - The model and the VAD come from the pinned TinyASR commit on GitHub. Each archive is checked against the SHA-256 in this package before it is unpacked. `progress` covers both, from 0 to 1.
 - Files that are already complete are returned without a network. They stay in the app's private folder, outside of backups, until you delete them or the user removes the app.
 - Recognition with another model goes on meanwhile. Two calls for the same file share one download, from the server of the first.
 - After an error, a cancel or a reload nothing unfinished is left. The next call starts from the beginning. Keep the app open: in the background the system may end the download with `E_NETWORK`.
 - **Deleting `uk` also removes `en` and `ru`**, because one file knows all three. `deleteModel()` rejects with `E_BUSY` while the engine works, and frees the model if it is loaded.
 - `language` is one of `getSupportedLanguages()`. Some languages have several codes, such as `uz-Latn` and `uz-Cyrl`; an unknown code rejects with `E_ARGUMENT` and names the closest ones. Use the same code in `transcribe()`.
-- `baseUrl` is a folder on your own server with the same archives, for example `https://cdn.example/asr` with `en-ru-uk.tzf.gz` and `silero_vad.onnx.gz` in it. Serve them as they are, over HTTPS and without `Content-Encoding`. For many users this is better than GitHub, which may limit requests.
+- `baseUrl` is a folder on your own server with the same archives, for example `https://cdn.example/asr` with `en-ru-uk.tzf.gz` and `silero_vad.onnx.gz` in it, and `tinylid.bin.gz` and `tinypar.tpar.gz` for `downloadExtra()`. Serve them as they are, over HTTPS and without `Content-Encoding`. For many users this is better than GitHub, which may limit requests.
 
 ### Bundle a model with the app
 
@@ -199,6 +258,7 @@ await deleteModel('fr');
 ```sh
 npx tinyasr-models assets/models             # en-ru-uk
 npx tinyasr-models assets/models fr-de ja    # these two instead
+npx tinyasr-models assets/models uk detector paragraphs  # with tinylid.bin and tinypar.tpar
 npx tinyasr-models --list                    # all 38; a name is the languages the model knows
 ```
 
@@ -210,7 +270,7 @@ To put the files into the app, let Metro treat them as assets:
 // metro.config.js
 const {getDefaultConfig} = require('expo/metro-config');
 const config = getDefaultConfig(__dirname);
-config.resolver.assetExts.push('tzf', 'onnx');
+config.resolver.assetExts.push('tzf', 'onnx', 'bin', 'tpar');
 module.exports = config;
 ```
 

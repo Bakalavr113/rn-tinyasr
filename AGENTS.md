@@ -35,7 +35,7 @@ unexecuted check as passed.
 - The microphone opens only after an explicit user action, never from a script or
   a link, and closes on stop, cancel, interruption, background and reload.
 - Android and iOS expose the same methods, error codes and results.
-- Runtime code makes no network calls except `downloadModel()`, which the app calls explicitly. It never logs audio,
+- Runtime code makes no network calls except `downloadModel()` and `downloadExtra()`, which the app calls explicitly. It never logs audio,
   transcripts or paths.
 - Downloads never use the engine worker or set busy. A file under its own name is complete and was verified.
 

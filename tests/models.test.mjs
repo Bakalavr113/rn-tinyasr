@@ -45,7 +45,8 @@ test('downloads the models that are named, by file or by language', async t => {
   const data = gzipSync('weights');
   const sha = createHash('sha256').update(data).digest('hex');
   await writeFile(join(dir, 'vendor/ENGINE_VERSION'), 'commit ' + 'a'.repeat(40) + '\nsha256 ' + sha +
-    ' models/en-ru-uk.tzf.gz\nsha256 ' + sha + ' models/silero_vad.onnx.gz\n');
+    ' models/en-ru-uk.tzf.gz\nsha256 ' + sha + ' models/silero_vad.onnx.gz\nsha256 ' + sha +
+    ' models/tinylid.bin.gz\nsha256 ' + sha + ' models/tinypar.tpar.gz\n');
   await writeFile(join(dir, 'scripts/models.json'),
     JSON.stringify({'en-ru-uk': sha, 'fr-de': sha, fa: sha, 'en-fa': sha, bad: '0'.repeat(64)}));
   const fetch = join(dir, 'fetch.mjs');
@@ -59,6 +60,10 @@ test('downloads the models that are named, by file or by language', async t => {
   assert.deepEqual(await files('named'), ['en-ru-uk.tzf', 'fr-de.tzf', 'silero_vad.onnx']);
   run('exact', 'fa');  // the file of that name, though another has the language too
   assert.deepEqual(await files('exact'), ['fa.tzf', 'silero_vad.onnx']);
+  run('extras', 'detector', 'fr-de');
+  assert.deepEqual(await files('extras'), ['fr-de.tzf', 'silero_vad.onnx', 'tinylid.bin']);
+  run('helpers', 'detector', 'paragraphs');  // the model itself may come from downloadModel()
+  assert.deepEqual(await files('helpers'), ['silero_vad.onnx', 'tinylid.bin', 'tinypar.tpar']);
   assert.throws(() => run('unclear', 'en'), /en-ru-uk, en-fa/);
   assert.throws(() => run('unknown', '../x'), /No model for \.\.\/x/);
   assert.deepEqual((await readdir(dir)).filter(f => f.startsWith('un')), []);  // refused before anything is made
@@ -76,8 +81,10 @@ test('the catalog of the app names the same files as the command and the engine'
   assert.equal(revision, pin.match(/^commit\s+(\w+)$/m)[1]);
   const pinned = Object.fromEntries([...pin.matchAll(/^sha256\s+(\w+)\s+models\/(.+)\.gz$/gm)].map(m => [m[2], m[1]]));
   const models = JSON.parse(await readFile(new URL('../scripts/models.json', import.meta.url), 'utf8'));
-  const {'silero_vad.onnx': vad, ...files} = archives;
+  const {'silero_vad.onnx': vad, 'tinylid.bin': detector, 'tinypar.tpar': paragraphs, ...files} = archives;
   assert.equal(vad.sha256, pinned['silero_vad.onnx']);
+  assert.equal(detector.sha256, pinned['tinylid.bin']);
+  assert.equal(paragraphs.sha256, pinned['tinypar.tpar']);
   assert.equal(files['en-ru-uk.tzf'].sha256, pinned['en-ru-uk.tzf']);
   for (const [name, {sha256, size}] of Object.entries(files)) {
     assert.equal(sha256, models[name.replace('.tzf', '')], name);

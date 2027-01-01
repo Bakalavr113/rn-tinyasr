@@ -19,8 +19,8 @@ import java.nio.ByteBuffer;
 final class AudioDecoder {
   interface Sink {
     void open(double seconds); // 0: unknown
-    // `pcm` is direct and only valid during the call.
-    void accept(ByteBuffer pcm, int offset, int size, int rate, int channels);
+    // `pcm` is direct and only valid during the call. False: nothing more is needed.
+    boolean accept(ByteBuffer pcm, int offset, int size, int rate, int channels);
   }
   // What the sink throws must not be taken for a failure of the codec, which throws the same types.
   private static final class SinkFailed extends RuntimeException {
@@ -104,10 +104,12 @@ final class AudioDecoder {
         if (format.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
             format.getInteger(MediaFormat.KEY_PCM_ENCODING) != AudioFormat.ENCODING_PCM_16BIT)
           throw new IOException("E_PCM");
+        boolean more;
         try {
-          sink.accept(codec.getOutputBuffer(output), info.offset, info.size,
+          more = sink.accept(codec.getOutputBuffer(output), info.offset, info.size,
               format.getInteger(MediaFormat.KEY_SAMPLE_RATE), format.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
         } catch (RuntimeException e) { throw new SinkFailed(e); }
+        if (!more) return;
       }
       codec.releaseOutputBuffer(output, false);
       last = System.nanoTime(); // the time the sink took is no stall

@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <tinyasr.h>
+#include <tinylid.h>
 #include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
@@ -66,11 +67,28 @@ inline void requireRegular(const string& path, const char* what) {
   if (::stat(path.c_str(), &s) == 0 && !S_ISREG(s.st_mode))
     throw runtime_error(string("E_MODEL ") + what + ": not a regular file");
 }
-// The engine reads this file into memory whole before it checks the format. Silero v5 and v6 take about 2 MiB.
-inline void requireSmallVad(const string& path) {
+// The helper files are read into memory whole before their format is checked. The largest takes about 4 MiB.
+inline void requireSmall(const string& path, const char* what) {
   struct stat s;
   if (::stat(path.c_str(), &s) == 0 && s.st_size > 16 * 1024 * 1024)
-    throw runtime_error("E_MODEL vad file: larger than 16 MiB");
+    throw runtime_error(string("E_MODEL ") + what + ": larger than 16 MiB");
+}
+inline std::vector<uint8_t> readSmall(const string& path, const char* what) {
+  if (path.find('\0') != string::npos) throw runtime_error("E_MODEL");
+  requireSmall(path, what);
+  Recording file(path);
+  const auto size = file.size();
+  std::vector<uint8_t> bytes(size > 0 ? std::min<int64_t>(size, 16 * 1024 * 1024) : 0);
+  if (bytes.empty() || !file.read(bytes.data(), bytes.size()))
+    throw runtime_error(string("E_MODEL ") + what + ": cannot read");
+  return bytes;
+}
+// A JSON number. The C locale of an app may write a comma.
+inline string decimal(double value) {
+  char text[32];
+  std::snprintf(text, sizeof text, "%.4f", value);
+  for (char* c = text; *c; ++c) if (*c == ',') *c = '.';
+  return text;
 }
 inline std::vector<int16_t> fromBase64(const string& text) {
   if (text.empty() || text.size() % 4) throw runtime_error("E_PCM");
@@ -127,22 +145,29 @@ class Engine {
   using Model = std::unique_ptr<tinyasr_models, decltype(&tinyasr_free)>;
   using Session = std::unique_ptr<tinyasr_session, decltype(&tinyasr_session_free)>;
   using File = std::unique_ptr<tinyasr_file, decltype(&tinyasr_file_free)>;
+  using Detector = std::unique_ptr<TinylidModel, decltype(&tinylid_free)>;
   static constexpr size_t second = 16000;
   static constexpr size_t outputLimit = 1024 * 1024;
+  static constexpr size_t detected = 60 * second;  // the detector uses the first 30 s of speech in it
 
   // Declared first: sessions and files are destroyed before their model, on teardown too.
   Model model{nullptr, tinyasr_free};
   string modelPath, vadPath;
+  string paragraphs;  // the file the model uses; empty: none
   std::atomic<const char*> modelState{"unloaded"};
   std::atomic_bool stopped{false};
   std::atomic_int owner{0};
   CancelledIds cancelled;
 
+  // Recognizes a file, or with a detector only finds its language.
   struct FileJob {
     int id;
     File file;
     double seconds;
     Progress progress;
+    Detector detector{nullptr, tinylid_free};
+    string languages{};
+    std::vector<float> speech{};
     string result = "[";
     double share = 0;
     size_t heard = 0;
@@ -160,7 +185,8 @@ class Engine {
   std::vector<float> tail, samples;
   int64_t heard = 0, offset = 0;
   size_t quiet = 0;
-  bool shown = false;  // words that are not final yet
+  bool shown = false;   // words that are not final yet
+  bool spoken = false;  // final words of this session
 
   bool ended(int id) const { return stopped || cancelled.has(id); }
   void check(int id) const { if (ended(id)) throw runtime_error("E_CANCELLED"); }
@@ -177,6 +203,10 @@ class Engine {
   static void requireTerms(const string& terms) {
     if (terms.size() > 65536 || terms.find('\0') != string::npos) throw runtime_error("E_SESSION bad terms");
   }
+  static void requireLanguages(const string& list) {
+    if (list.empty() || list.size() > 65536 || list.find('\0') != string::npos)
+      throw runtime_error("E_SESSION bad languages");
+  }
   // Greedy decoding ignores terms. They matter to a search only, here with the engine's own default width.
   static uint32_t beam(const string& terms) { return terms.empty() ? 1 : 4; }
   void prepare(int id, const string& path, const string& vad) {
@@ -188,7 +218,7 @@ class Engine {
       release();
       requireRegular(vad, "vad file");
       requireRegular(path, "model file");
-      requireSmallVad(vad);
+      requireSmall(vad, "vad file");
       char err[512]{};
       modelState = "loading";
       model.reset(tinyasr_load_file(path.c_str(), vad.c_str(), err, sizeof err));
@@ -199,6 +229,21 @@ class Engine {
       tinyasr_set_threads(model.get(), engineThreads());
     }
     check(id);  // cancelled while the model was loading: it stays for the next call
+  }
+
+  // Adds line breaks to the words of the next files and sessions. Needs a model without either.
+  void format(const string& path) {
+    if (path == paragraphs) return;
+    if (path.find('\0') != string::npos) throw runtime_error("E_MODEL");
+    requireRegular(path, "paragraphs file");
+    requireSmall(path, "paragraphs file");
+    char err[512]{};
+    paragraphs.clear();
+    if (!tinyasr_set_para_file(model.get(), path.empty() ? nullptr : path.c_str(), err, sizeof err)) {
+      tinyasr_set_para_file(model.get(), nullptr, nullptr, 0);
+      throw runtime_error(string("E_MODEL paragraphs file: ") + err);
+    }
+    paragraphs = path;
   }
 
   void report(double position) {
@@ -220,10 +265,31 @@ class Engine {
   void feed16k(const int16_t* pcm, size_t count) {
     for (size_t n; count; pcm += n, count -= n) {
       n = std::min(count, second);
+      if (job->detector) {
+        check(job->id);
+        const float* x = floats(pcm, n);
+        job->speech.insert(job->speech.end(), x, x + std::min(n, detected - job->speech.size()));
+        job->heard += n;
+        continue;
+      }
       tinyasr_file_push(job->file.get(), floats(pcm, n), n);
       job->heard += n;
       drain();
       report(tinyasr_file_position(job->file.get()));
+    }
+  }
+  static int64_t samplesOf(const Recording& pcm) {
+    const auto bytes = pcm.size();
+    if (bytes <= 0 || bytes % 2) throw runtime_error("E_PCM");
+    return bytes / 2;
+  }
+  void feedAll(Recording& pcm, int64_t left) {
+    std::vector<int16_t> input(second);
+    while (left > 0 && wants()) {
+      const auto n = std::min<int64_t>(left, input.size());
+      if (!pcm.read(input.data(), n * 2)) throw runtime_error("E_READ");
+      feed(input.data(), n);
+      left -= n;
     }
   }
   void flushResampler() {
@@ -241,24 +307,24 @@ class Engine {
     if (!session) throw runtime_error(string("E_SESSION ") + err);
     if (!terms.empty()) tinyasr_session_set_context(session.get(), terms.c_str(), nullptr, nullptr, 0);
     quiet = 0;
-    shown = false;
+    shown = spoken = false;
   }
   // {"offset":seconds,"events":[...]}, or nothing if there is no news.
   void batch(string& out, const char* events) {
     if (!events) throw runtime_error("E_SESSION");
-    const string json(events);  // valid until the next call only
+    string json(events);  // valid until the next call only
+    // It comes last and repeats all words of the session with their line breaks. The words are there already.
+    const auto replace = json.size() > outputLimit ? json.rfind(R"({"type":"replace")") : string::npos;
+    if (replace != string::npos) json.replace(replace > 1 ? replace - 1 : replace, string::npos, "]");
     // A new session begins with an empty partial.
     if (json == "[]" || (!shown && json == R"([{"type":"partial","open":[],"tail":[]}])")) return;
     if (json.size() > outputLimit) throw runtime_error("E_OUTPUT_LIMIT");
     quiet = 0;
+    if (json.find("\"type\":\"commit\"") != string::npos) spoken = true;
     const auto partial = json.rfind("\"type\":\"partial\"");
     if (partial != string::npos) shown = json.find("\"open\":[],\"tail\":[]", partial) == string::npos;
-    char seconds[32];
-    std::snprintf(seconds, sizeof seconds, "%.4f", double(offset) / second);
-    // The C locale of an app may write a comma.
-    for (char* c = seconds; *c; ++c) if (*c == ',') *c = '.';
     out += out.size() > 1 ? ",{\"offset\":" : "{\"offset\":";
-    out += seconds;
+    out += decimal(double(offset) / second);
     out += ",\"events\":" + json + "}";
   }
 public:
@@ -285,6 +351,7 @@ public:
     modelState = "unloaded";
     modelPath.clear();
     vadPath.clear();
+    paragraphs.clear();
   }
   // Its file is going away.
   void forget(const string& path) { if (model && path == modelPath) release(); }
@@ -293,11 +360,12 @@ public:
   // A recorded file in blocks. `seconds` may be an estimate and only serves the progress. After an exception
   // call discard().
   void openFile(int id, const string& path, const string& vad, const string& lang, double seconds,
-                Progress progress = {}, const string& names = {}) {
+                Progress progress = {}, const string& names = {}, const string& breaks = {}) {
     if (session || job) throw runtime_error("E_BUSY");
     requireLanguage(lang);
     requireTerms(names);
     prepare(id, path, vad);
+    format(breaks);
     char err[512]{};
     File file(tinyasr_file_new(model.get(), lang.c_str(), beam(names), err, sizeof err), tinyasr_file_free);
     if (!file) throw runtime_error(string("E_SESSION ") + err);
@@ -324,7 +392,7 @@ public:
     feed16k(job->pcm.data(), job->pcm.size());
   }
   string closeFile() {
-    if (!job) throw runtime_error("E_SESSION");
+    if (!job || !job->file) throw runtime_error("E_SESSION");
     flushResampler();
     if (!job->heard) throw runtime_error("E_PCM");
     tinyasr_file_finish(job->file.get());
@@ -337,31 +405,70 @@ public:
     return result;
   }
   string run(const string& path, const string& vad, const string& lang, const string& pcm,
-             const Progress& progress = {}, int id = 0, const string& names = {}) try {
+             const Progress& progress = {}, int id = 0, const string& names = {}, const string& breaks = {}) try {
     check(id);
     Recording recording(pcm);
-    const int64_t bytes = recording.size();
-    if (bytes <= 0 || bytes % 2) throw runtime_error("E_PCM");
-    openFile(id, path, vad, lang, bytes / 32000.0, progress, names);
-    std::vector<int16_t> input(second);
-    for (auto left = bytes; left > 0;) {
-      const auto n = std::min<int64_t>(left / 2, input.size());
-      if (!recording.read(input.data(), n * 2)) throw runtime_error("E_READ");
-      feed(input.data(), n);
-      left -= n * 2;
-    }
+    const auto samples = samplesOf(recording);
+    openFile(id, path, vad, lang, samples / double(second), progress, names, breaks);
+    feedAll(recording, samples);
     return closeFile();
   } catch (...) {
     job.reset();
     throw;
   }
 
+  // Which of `languages`, separated by commas, a file is in. As a file above, but feed() only while it wants more.
+  // Needs no model, and the detector is freed at the end: loading it takes 20 ms.
+  void openDetection(int id, const string& path, const string& vad, const string& languages) {
+    if (session || job) throw runtime_error("E_BUSY");
+    requireLanguages(languages);
+    check(id);
+    const auto bytes = readSmall(path, "detector file"), voice = readSmall(vad, "vad file");
+    Detector detector(tinylid_load(bytes.data(), bytes.size()), tinylid_free);
+    if (!detector) throw runtime_error("E_MODEL detector file: not a language detector");
+    tinylid_set_threads(detector.get(), engineThreads());
+    if (tinylid_set_vad(detector.get(), voice.data(), voice.size()))
+      throw runtime_error("E_MODEL vad file: not a Silero VAD");
+    job.reset(new FileJob{id, File(nullptr, tinyasr_file_free), 0, {}});
+    job->detector = std::move(detector);
+    job->languages = languages;
+  }
+  bool wants() const { return job && (!job->detector || job->speech.size() < detected); }
+  // {"language":"uk","probability":0.93}, or null without speech.
+  string closeDetection() {
+    if (!job || !job->detector) throw runtime_error("E_SESSION");
+    flushResampler();
+    if (job->speech.empty()) throw runtime_error("E_PCM");
+    char language[64]{};
+    float probability = 0;
+    const auto found = tinylid_detect(job->detector.get(), job->speech.data(), job->speech.size(),
+                                      job->languages.c_str(), language, sizeof language, &probability);
+    if (found < 0) throw runtime_error("E_SESSION");
+    check(job->id);
+    job.reset();
+    if (!found) return "null";
+    return string("{\"language\":\"") + language + "\",\"probability\":" + decimal(probability) + "}";
+  }
+  string detect(int id, const string& path, const string& vad, const string& languages, const string& pcm) try {
+    check(id);
+    Recording recording(pcm);
+    const auto samples = samplesOf(recording);
+    openDetection(id, path, vad, languages);
+    feedAll(recording, samples);
+    return closeDetection();
+  } catch (...) {
+    job.reset();
+    throw;
+  }
+
   // Live audio. push() and finish() return a JSON array of batches. After an exception call discard().
-  void begin(int id, const string& path, const string& vad, const string& lang, const string& names = {}) {
+  void begin(int id, const string& path, const string& vad, const string& lang, const string& names = {},
+             const string& breaks = {}) {
     if (session || job) throw runtime_error("E_BUSY");
     requireLanguage(lang);
     requireTerms(names);
     prepare(id, path, vad);
+    format(breaks);
     language = lang;
     terms = names;
     heard = offset = 0;
@@ -384,7 +491,8 @@ public:
       if (tail.size() > again) tail.erase(tail.begin(), tail.end() - again);
       if (quiet < restartAfter) continue;
       // Words that did not change for so long are final. Without any, the start of a word may be in the tail.
-      if (shown) {
+      // Paragraphs are made when a session finishes.
+      if (shown || (spoken && !paragraphs.empty())) {
         batch(out, tinyasr_session_finish(session.get()));
         tail.clear();
       }

@@ -8,7 +8,8 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin" "$tmp/fixture" "$tmp/fixture/include" "$tmp/fixture/models"
 export FIXTURE="$tmp/fixture" LOG="$tmp/log" FAIL=''
 echo header > "$FIXTURE/include/tinyasr.h"
-for name in en-ru-uk.tzf silero_vad.onnx; do
+echo detector > "$FIXTURE/include/tinylid.h"
+for name in en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do
   echo "the model $name" > "$tmp/$name"
   gzip -c "$tmp/$name" > "$FIXTURE/models/$name.gz"
 done
@@ -93,7 +94,7 @@ checkout() {
   {
     echo 'repository https://example.invalid/engine'
     echo 'commit     pinned'
-    (cd "$FIXTURE" && shasum -a 256 include/tinyasr.h models/*.gz) | awk '{print "sha256     " $1 "  " $2}'
+    (cd "$FIXTURE" && shasum -a 256 include/*.h models/*.gz) | awk '{print "sha256     " $1 "  " $2}'
   } > "$repo/vendor/ENGINE_VERSION"
   models=$repo/example/models
   framework=$repo/vendor/TinyASR.xcframework
@@ -105,11 +106,13 @@ holds() { [ "$(cat "$1")" = "$2" ] || { echo "$1 holds: $(cat "$1")"; return 1; 
 complete() {
   holds "$models/en-ru-uk.tzf" 'the model en-ru-uk.tzf'
   holds "$models/silero_vad.onnx" 'the model silero_vad.onnx'
+  holds "$models/tinylid.bin" 'the model tinylid.bin'
+  holds "$models/tinypar.tpar" 'the model tinypar.tpar'
   holds "$models/sample.pcm" "${1:-abcdef}"
   holds "$framework/Info.plist" framework
   for abi in arm64-v8a x86_64; do holds "$repo/vendor/android/$abi/libtinyasr.a" 'slim library'; done
   [ "$(grep -c libtinyasr.a "$repo/vendor/android/BUILT_FROM")" -eq 2 ]
-  [ "$(ls -A "$models" | wc -l)" -eq 3 ] || { ls -A "$models"; echo "files left behind"; return 1; }
+  [ "$(ls -A "$models" | wc -l)" -eq 5 ] || { ls -A "$models"; echo "files left behind"; return 1; }
   [ "$(ls -A "$repo/vendor" | wc -l)" -eq 4 ] || { ls -A "$repo/vendor"; echo "files left behind"; return 1; }
 }
 

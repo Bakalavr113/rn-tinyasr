@@ -15,15 +15,18 @@ struct NativeTinyASRSpecJSI : TurboModule { NativeTinyASRSpecJSI(const ObjCTurbo
      resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)unload:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)transcribe:(NSString *)model vad:(NSString *)vad language:(NSString *)language
-             terms:(NSString *)terms path:(NSString *)path
+             terms:(NSString *)terms paragraphs:(NSString *)paragraphs path:(NSString *)path
                 id:(double)id decode:(BOOL)decode
            resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
-- (void)begin:(double)id model:(NSString *)model vad:(NSString *)vad language:(NSString *)language terms:(NSString *)terms
+- (void)detect:(double)id detector:(NSString *)detector vad:(NSString *)vad languages:(NSString *)languages
+          path:(NSString *)path decode:(BOOL)decode
+       resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)begin:(double)id model:(NSString *)model vad:(NSString *)vad language:(NSString *)language terms:(NSString *)terms paragraphs:(NSString *)paragraphs
       resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)push:(double)id pcm:(NSString *)pcm
      resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)finish:(double)id resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
-- (void)listen:(double)id model:(NSString *)model vad:(NSString *)vad language:(NSString *)language terms:(NSString *)terms
+- (void)listen:(double)id model:(NSString *)model vad:(NSString *)vad language:(NSString *)language terms:(NSString *)terms paragraphs:(NSString *)paragraphs
        resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)stopListening:(double)id resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)cancel:(double)id resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;

@@ -1,8 +1,8 @@
 # TinyASR example
 
 Two screens to try the library. **Speech**: listen to the microphone with partial and final words, recognize a file
-or the bundled Ukrainian recording with progress and cancel, load and release the model, copy the text
-and measure the speed. **Models**: download, cancel, delete and use models of other languages. Expo development build with the library's config plugin, New Architecture. It does not run in Expo Go.
+or the bundled Ukrainian recording with progress and cancel, find the language of a file, load and release the model,
+copy the text or subtitles and measure the speed. **Models**: download, cancel, delete and use models of other languages. Expo development build with the library's config plugin, New Architecture. It does not run in Expo Go.
 
 ## Requirements
 
@@ -45,7 +45,7 @@ from a computer; a launch never opens the microphone, only the button does:
 
 ```sh
 xcrun simctl launch booted dev.tinyasr.example -run selftest        # the API with the real engine
-xcrun simctl launch booted dev.tinyasr.example -run downloadtest    # downloadModel(), about 70 MB of traffic
+xcrun simctl launch booted dev.tinyasr.example -run downloadtest    # the downloads, about 75 MB of traffic
 xcrun simctl launch booted dev.tinyasr.example -run benchmark/500
 adb shell am start -d tinyasr://benchmark/500                       # Android, app not running yet
 ```

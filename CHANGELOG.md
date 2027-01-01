@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- `detectLanguage()` finds the language of a recording among the codes you expect, with a probability.
+- `paragraphs`: line breaks in long texts, for files, pushed audio and the microphone. Off by default.
+- `toSrt()` and `toVtt()` make subtitles from the words.
+- `downloadExtra()` and `getDownloadedExtra()` get the small files for the first two. `tinyasr-models` knows them as `detector` and `paragraphs`.
+
 ## 0.3.0 (2027-01-01)
 
 - `downloadModel()` downloads the model of a language and the VAD in the app, with progress and cancel, and checks their hashes. `getDownloadedModel()`, `deleteModel()` and `getSupportedLanguages()` go with it. New reasons: `E_NETWORK`, `E_CHECKSUM`, `E_STORAGE`.

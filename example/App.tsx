@@ -4,10 +4,10 @@ import {
   AccessibilityInfo, Clipboard, Linking, Platform, ScrollView, Settings, StyleSheet, Text, View,
 } from 'react-native';
 import {
-  getDownloadedModel, getModelState, loadModel, release, startListening, transcribe, TinyASRError,
+  detectLanguage, getDownloadedModel, getModelState, loadModel, release, startListening, toSrt, transcribe, TinyASRError,
   type ErrorReason, type ModelState, type Recorder, type Recording, type Word,
 } from 'rn-tinyasr';
-import {bundledModels, bundledSample, copyToCache, pickAudio, readSamples, save} from './files';
+import {bundledExtras, bundledModels, bundledSample, copyToCache, pickAudio, readSamples, save} from './files';
 import {benchmark, type Report} from './benchmark';
 import {downloadtest, selftest} from './selftest';
 import {Models} from './Models';
@@ -29,6 +29,8 @@ const endings: Record<Recording['reason'], string> = {
 const joinWords = (words: Word[]) =>
   words.reduce((text, w) => text + (text && !w.join ? ' ' : '') + w.text, '');
 
+const countOf = (words: Word[]) => words.filter(w => w.text.trim()).length;
+
 type Work = 'file' | 'live' | 'model' | 'benchmark';
 type Timing = {audio: number; seconds: number};
 
@@ -40,7 +42,7 @@ export default function App() {
   const [failed, setFailed] = useState(false);
   const [model, setModel] = useState<ModelState>(getModelState);
   const [progress, setProgress] = useState<number>();
-  const [final, setFinal] = useState('');
+  const [final, setFinal] = useState<Word[]>([]);
   const [partial, setPartial] = useState('');
   const [timing, setTiming] = useState<Timing>();
   const [report, setReport] = useState<Report>();
@@ -70,7 +72,8 @@ export default function App() {
       setModel(getModelState());
     }
   }
-  const clear = () => { setFinal(''); setPartial(''); setTiming(undefined); setReport(undefined); };
+  const copy = (text: string) => { Clipboard.setString(text); say('Copied'); };
+  const clear = () => { setFinal([]); setPartial(''); setTiming(undefined); setReport(undefined); };
 
   // The bundled model knows Ukrainian; the others are downloaded on the other screen.
   const files = async () => {
@@ -80,36 +83,49 @@ export default function App() {
   };
 
   const recognize = (getFile: () => Promise<{pcm: string} | {audio: string} | undefined>) => attempt('file', 'Opening…', async signal => {
-    const [model, file] = [await files(), await getFile()];
+    const [model, {paragraphs}, file] = [await files(), await bundledExtras(), await getFile()];
     if (!file) return 'No file chosen';
     clear();
     say('Transcribing…');
     let audio = 0;
     const start = performance.now();
     const run = (from: typeof file) => transcribe({
-      ...model, ...from, language, signal,
+      ...model, ...from, paragraphs, language, signal,
       onProgress: (share, duration) => { audio = duration; setProgress(share); },
     });
     const words = await run(file).catch(async e => {
       if (e.reason === 'E_PCM' && 'audio' in file && file.audio.startsWith('content:')) return run(await copyToCache(file.audio));
       throw e;
     });
-    setFinal(joinWords(words));
+    setFinal(words);
     setTiming({audio, seconds: (performance.now() - start) / 1000});
-    return words.length ? `${words.length} words` : 'No speech was found';
+    return words.length ? `${countOf(words)} words` : 'No speech was found';
+  });
+  const detect = () => attempt('file', 'Opening…', async signal => {
+    const [{vad}, {detector}, file] = [await bundledModels(), await bundledExtras(), await pickAudio()];
+    if (!file) return 'No file chosen';
+    clear();
+    say('Detecting the language…');
+    const run = (from: typeof file) => detectLanguage({...from, detector, vad, signal});
+    const found = await run(file).catch(async e => {
+      if (e.reason === 'E_PCM' && file.audio.startsWith('content:')) return run(await copyToCache(file.audio));
+      throw e;
+    });
+    return found ? `Language: ${found.language}, ${Math.round(found.probability * 100)} % sure` : 'No speech was found';
   });
   const listen = () => attempt('live', 'Starting…', async signal => {
     clear();
     const all: Word[] = [];
     recorder.current = await startListening({
-      ...await files(), language, signal,
+      ...await files(), paragraphs: (await bundledExtras()).paragraphs, language, signal,
       onPartial: words => setPartial(joinWords(words)),
-      onFinal: words => { all.push(...words); setFinal(joinWords(all)); },
+      onFinal: words => { all.push(...words); setFinal([...all]); },
     });
     setModel(getModelState());
     say('Listening…');
     const {words, reason} = await recorder.current.done;
-    return `${endings[reason]}: ${words.length} words`;
+    setFinal(words); // now with paragraphs
+    return `${endings[reason]}: ${countOf(words)} words`;
   });
   const load = () => attempt('model', 'Loading the model…', async signal => {
     const start = performance.now();
@@ -134,7 +150,7 @@ export default function App() {
     const sample = await bundledSample();
     let result: string[] | string;
     try {
-      result = await test({...await bundledModels(), pcm: sample.path, samples: await readSamples(sample.path), language: 'uk'});
+      result = await test({...await bundledModels(), ...await bundledExtras(), pcm: sample.path, samples: await readSamples(sample.path), language: 'uk'});
     } catch (e) { result = String((e as Error).message); }
     save(`${name}.json`, JSON.stringify(result));
     if (typeof result === 'string') throw Error(result);
@@ -177,6 +193,7 @@ export default function App() {
           <Row>
             <Button title="Choose a file" onPress={() => recognize(pickAudio)} disabled={busy} />
             <Button title="Sample" onPress={() => recognize(async () => ({pcm: (await bundledSample()).path}))} disabled={busy} />
+            <Button title="Which language?" onPress={detect} disabled={busy} />
           </Row>
 
           <View style={styles.status}>
@@ -185,12 +202,15 @@ export default function App() {
           </View>
           {progress !== undefined && <Progress share={progress} />}
 
-          {(final !== '' || partial !== '') && (
+          {(final.length > 0 || partial !== '') && (
             <View style={styles.result}>
               <Text testID="text" selectable style={styles.text}>
-                {final}<Text style={styles.partial}>{final && partial ? ' ' : ''}{partial}</Text>
+                {joinWords(final)}<Text style={styles.partial}>{final.length && partial ? ' ' : ''}{partial}</Text>
               </Text>
-              {!busy && <Button title="Copy" plain onPress={() => { Clipboard.setString(final); say('Copied'); }} />}
+              {!busy && <Row>
+                <Button title="Copy" plain onPress={() => copy(joinWords(final))} />
+                <Button title="Copy as subtitles" plain onPress={() => copy(toSrt(final))} />
+              </Row>}
             </View>
           )}
           {timing && (

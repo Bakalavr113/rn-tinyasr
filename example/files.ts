@@ -2,6 +2,8 @@ import {Asset} from 'expo-asset';
 import {File, Paths} from 'expo-file-system';
 import model from './models/en-ru-uk.tzf';
 import vad from './models/silero_vad.onnx';
+import detector from './models/tinylid.bin';
+import paragraphs from './models/tinypar.tpar';
 import sample from './models/sample.pcm';
 
 // The engine reads plain files, so bundled assets are first copied to the cache folder.
@@ -13,6 +15,11 @@ async function localFile(asset: number) {
 export async function bundledModels() {
   const [m, v] = await Promise.all([localFile(model), localFile(vad)]);
   return {model: m.uri, vad: v.uri};
+}
+/** As downloadExtra() returns them, without the VAD. */
+export async function bundledExtras() {
+  const [d, p] = await Promise.all([localFile(detector), localFile(paragraphs)]);
+  return {detector: d.uri, paragraphs: p.uri};
 }
 export async function bundledSample() {
   const file = await localFile(sample);

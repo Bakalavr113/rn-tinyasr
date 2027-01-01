@@ -11,7 +11,7 @@ static void check(bool ok, const char* what) {
 static const char* reason(const char* path) {
   static std::string why;
   why = "none";
-  try { tiny::AudioDecoder d(path); d.read([](const int16_t*, size_t, int) {}); }
+  try { tiny::AudioDecoder d(path); d.read([](const int16_t*, size_t, int) { return true; }); }
   catch (const std::runtime_error& e) { why = e.what(); }
   return why.c_str();
 }
@@ -27,12 +27,16 @@ int main(int argc, char** argv) {
       for (size_t f = 0; f < n; ++f)
         for (int c = 0; c < channels; ++c) loudest = std::max(loudest, std::abs(double(pcm[f * channels + c])));
       frames += n;
+      return true;
     });
     check(frames > 2.8 * 16000 && frames < 3.2 * 16000, "samples are missing");
     check(loudest > 14000, "a channel is missing");
+    int blocks = 0;
+    tiny::AudioDecoder(argv[i]).read([&](const int16_t*, size_t, int) { return ++blocks < 2; });
+    check(blocks == 2, "read on for nobody");
     // An exception of the consumer leaves the decoder clean.
     try {
-      tiny::AudioDecoder(argv[i]).read([](const int16_t*, size_t, int) { throw std::runtime_error("E_CANCELLED"); });
+      tiny::AudioDecoder(argv[i]).read([](const int16_t*, size_t, int) -> bool { throw std::runtime_error("E_CANCELLED"); });
       check(false, "not cancelled");
     } catch (const std::runtime_error& e) { check(std::string(e.what()) == "E_CANCELLED", e.what()); }
   }

@@ -22,6 +22,8 @@ for name, rate, channels, seconds in ('long', 16000, 1, 500), ('stereo', 44100, 
         f.writeframes(bytes(2 * channels * rate * seconds))
 PY
 mkfifo pipe
+# The fakes tell good from bad by the first letters.
+echo detector > detector; echo voice > voice; echo bad > bad
 ln -s pipe "pipe link"
 flags="-Wall -Wextra -Werror -g -O1 -I$root/vendor/include -I$root/cpp"
 

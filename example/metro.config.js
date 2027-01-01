@@ -7,5 +7,5 @@ const config = getDefaultConfig(__dirname);
 config.watchFolders = [path.join(library, 'src')];
 config.resolver.nodeModulesPaths = [path.join(__dirname, 'node_modules')];
 config.resolver.extraNodeModules = {'rn-tinyasr': library};
-config.resolver.assetExts.push('tzf', 'onnx', 'pcm');
+config.resolver.assetExts.push('tzf', 'onnx', 'bin', 'tpar', 'pcm');
 module.exports = config;

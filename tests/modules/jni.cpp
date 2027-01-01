@@ -1,4 +1,5 @@
 #include "../session-fake.hpp"
+#include "../detector-fake.hpp"
 // android/bridge.cpp with a stand-in for Java: a C++ exception that leaves a native method
 // ends the app, so every allocation of a call fails here once.
 #include <jni.h>
@@ -33,6 +34,7 @@ tinyasr_models* tinyasr_load_file(const char*, const char*, char* err, size_t n)
 }
 void tinyasr_free(tinyasr_models*) {}
 void tinyasr_set_threads(tinyasr_models*, uint32_t) {}
+int tinyasr_set_para_file(tinyasr_models*, const char*, char*, size_t) { return 1; }
 tinyasr_file* tinyasr_file_new(const tinyasr_models*, const char*, uint32_t, char*, size_t) {
   return reinterpret_cast<tinyasr_file*>(1);
 }
@@ -98,11 +100,14 @@ extern "C" {
 jlong Java_dev_tinyasr_TinyASRModule_createEngine(JNIEnv*, jclass);
 void Java_dev_tinyasr_TinyASRModule_stopEngine(JNIEnv*, jclass, jlong);
 void Java_dev_tinyasr_TinyASRModule_destroyEngine(JNIEnv*, jclass, jlong);
-void Java_dev_tinyasr_TinyASRModule_begin(JNIEnv*, jclass, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jbyteArray, jboolean);
+void Java_dev_tinyasr_TinyASRModule_begin(JNIEnv*, jclass, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jbyteArray, jbyteArray,
+  jboolean);
 jbyteArray Java_dev_tinyasr_TinyASRModule_push(JNIEnv*, jclass, jlong, jint, jbyteArray);
 void Java_dev_tinyasr_TinyASRModule_endCapture(JNIEnv*, jclass, jlong, jint, jboolean, jboolean);
 jbyteArray Java_dev_tinyasr_TinyASRModule_listen(JNIEnv*, jobject, jlong, jint);
-jbyteArray Java_dev_tinyasr_TinyASRModule_decode(JNIEnv*, jobject, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jbyteArray, jbyteArray);
+jbyteArray Java_dev_tinyasr_TinyASRModule_decode(JNIEnv*, jobject, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jbyteArray,
+  jbyteArray, jbyteArray);
+jbyteArray Java_dev_tinyasr_TinyASRModule_detect(JNIEnv*, jclass, jlong, jint, jbyteArray, jbyteArray, jbyteArray, jbyteArray);
 }
 
 static JNIEnv env;
@@ -120,7 +125,8 @@ static bool decode(int allocations) {
   jbyteArray out = nullptr;
   try {
     out = Java_dev_tinyasr_TinyASRModule_decode(&env, module, engine, 1, java("/a model with quite a long path"),
-      java("/a vad with quite a long path"), java("uk"), java("a term that is long enough to need memory"), java("short.pcm"));
+      java("/a vad with quite a long path"), java("uk"), java("a term that is long enough to need memory"),
+      java("/paragraphs with quite a long path"), java("short.pcm"));
   } catch (...) { escaped = true; }
   allowed = -1;
   check(!escaped, "a C++ exception left decode()");
@@ -139,7 +145,8 @@ static bool live(int allocations) {
   jbyteArray out = nullptr;
   try {
     Java_dev_tinyasr_TinyASRModule_begin(&env, nullptr, engine, 1, java("/a model with quite a long path"),
-      java("/a vad with quite a long path"), java("uk"), java("a term that is long enough to need memory"), true);
+      java("/a vad with quite a long path"), java("uk"), java("a term that is long enough to need memory"),
+      java("/paragraphs with quite a long path"), true);
     if (!pending) Java_dev_tinyasr_TinyASRModule_push(&env, nullptr, engine, 1, java("AAA="));
     if (!pending) {
       Java_dev_tinyasr_TinyASRModule_endCapture(&env, nullptr, engine, 1, true, false);
@@ -151,6 +158,24 @@ static bool live(int allocations) {
   check(pending == !out, "no result and no exception, or both");
   Java_dev_tinyasr_TinyASRModule_destroyEngine(&env, nullptr, engine);
   check(!fakeSession.active, "a session was left");
+  return out;
+}
+static bool detect(int allocations) {
+  const auto engine = Java_dev_tinyasr_TinyASRModule_createEngine(&env, nullptr);
+  pending = false;
+  thrown = 0;
+  allowed = allocations;
+  bool escaped = false;
+  jbyteArray out = nullptr;
+  try {
+    out = Java_dev_tinyasr_TinyASRModule_detect(&env, nullptr, engine, 1, java("detector"), java("voice"),
+      java("uk,en,and more languages than fit without memory"), java("short.pcm"));
+  } catch (...) { escaped = true; }
+  allowed = -1;
+  check(!escaped, "a C++ exception left detect()");
+  check(pending == !out, "no result and no exception, or both");
+  Java_dev_tinyasr_TinyASRModule_destroyEngine(&env, nullptr, engine);
+  check(!fakeDetector.active, "a detector was left");
   return out;
 }
 static void raises(const std::string& from, const std::string& expected) {
@@ -186,6 +211,10 @@ int main() {
   n = 0;
   while (!live(n)) check(thrown == 1 && ++n < 200, "a failed allocation of a session was not reported");
   check(n > 5, "allocations of a session did not fail");
+  check(detect(-1), "no result");
+  n = 0;
+  while (!detect(n)) check(thrown == 1 && ++n < 100, "a failed allocation of a detection was not reported");
+  check(n > 3, "allocations of a detection did not fail");
   const std::string longReason = "a reason that is too long for a string without an allocation";
   reason = longReason.c_str();
   n = 0;

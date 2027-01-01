@@ -17,9 +17,10 @@ if ([folder, ...names].some(arg => arg?.startsWith('-'))) {
        tinyasr-models --list
 
 Downloads silero_vad.onnx (2 MB) and the models named, about 40 MB each, into the folder ("models" by default)
-and checks them. Without a name: en-ru-uk (English, Russian, Ukrainian). For example:
+and checks them. Without a name: en-ru-uk (English, Russian, Ukrainian). Two more names: "detector" for
+detectLanguage() (4 MB) and "paragraphs" (1 MB). For example:
 
-  tinyasr-models models fr-de ja
+  tinyasr-models models fr-de ja paragraphs
 
 Run it again at any time: complete files are kept, damaged ones are restored from the compressed copies in the
 folder's .tinyasr-cache.`);
@@ -27,10 +28,13 @@ folder's .tinyasr-cache.`);
 }
 const pin = await text('../vendor/ENGINE_VERSION');
 const revision = pin.match(/^commit\s+([a-f0-9]{40})$/m)[1];
-let files = [...pin.matchAll(/^sha256\s+(\w{64})\s+models\/([\w.-]+)\.gz$/gm)].map(([, sha, name]) => [name, sha]);
+const extras = {detector: 'tinylid.bin', paragraphs: 'tinypar.tpar'};
+const pinned = [...pin.matchAll(/^sha256\s+(\w{64})\s+models\/([\w.-]+)\.gz$/gm)].map(([, sha, name]) => [name, sha]);
+let files = pinned.filter(([name]) => !Object.values(extras).includes(name));
 if (names.length) {
   const models = JSON.parse(await text('models.json'));
-  const chosen = names.map(name => {
+  const isExtra = name => Object.hasOwn(extras, name);
+  const chosen = names.filter(name => !isExtra(name)).map(name => {
     if (Object.hasOwn(models, name)) return name;
     const having = Object.keys(models).filter(model => model.split('-').includes(name));
     if (having.length === 1) return having[0];
@@ -39,7 +43,8 @@ if (names.length) {
     process.exit(2);
   });
   files = files.filter(([name]) => name.endsWith('.onnx'))
-    .concat([...new Set(chosen)].map(name => [name + '.tzf', models[name]]));
+    .concat([...new Set(chosen)].map(name => [name + '.tzf', models[name]]),
+      pinned.filter(([file]) => names.some(name => isExtra(name) && extras[name] === file)));
 }
 const dir = resolve(folder ?? 'models');
 const cacheDir = join(dir, '.tinyasr-cache');

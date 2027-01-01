@@ -1,6 +1,7 @@
 // Deterministic tests of cpp/Engine.hpp against a fake TinyASR C API.
 #include "Engine.hpp"
 #include "session-fake.hpp"
+#include "detector-fake.hpp"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -36,6 +37,7 @@ struct Fake {
   std::string lang, borrowed, terms;
   uint32_t beam = 0;
   std::vector<float> heard;
+  std::vector<std::string> paragraphs;  // every call, "" for none
 } fake;
 
 uint32_t tinyasr_version() { return fake.version; }
@@ -53,6 +55,13 @@ void tinyasr_free(tinyasr_models* m) {
   delete m;
 }
 void tinyasr_set_threads(tinyasr_models* m, uint32_t n) { assert(m && fake.files == 0); fake.threads = n; }
+int tinyasr_set_para_file(tinyasr_models* m, const char* path, char* err, size_t n) {
+  assert(m && fake.files == 0 && fakeSession.active == 0);
+  fake.paragraphs.push_back(path ? path : "");
+  if (!path || std::string(path) != "bad.tpar") return 1;
+  std::snprintf(err, n, "bad paragraphs");
+  return 0;
+}
 tinyasr_file* tinyasr_file_new(const tinyasr_models* m, const char* lang, uint32_t beam, char* err, size_t n) {
   assert(m);
   fake.beam = beam;
@@ -634,6 +643,143 @@ static void reportsAboutAHundredSteps() {
   assert(seen.back() == 1);
 }
 
+static void setsParagraphsWithoutAnotherLoad() {
+  fake = {};
+  fakeSession = {};
+  tiny::Engine e;
+  const auto with = [&](const char* paragraphs, const char* model = "a") {
+    write(std::string(2, '\0'));
+    fake.finishes = fake.ready = 0;
+    e.run(model, "vad", "uk", "test.pcm", {}, 0, {}, paragraphs);
+  };
+  run(e);
+  assert(fake.paragraphs.empty());  // nothing to turn off
+  with("p.tpar");
+  with("p.tpar");
+  e.begin(1, "a", "vad", "uk", {}, "p.tpar");
+  e.discard();
+  assert((fake.paragraphs == std::vector<std::string>{"p.tpar"}));
+  e.load(2, "a", "vad");
+  run(e);
+  e.begin(3, "a", "vad", "uk");
+  e.discard();
+  assert((fake.paragraphs == std::vector<std::string>{"p.tpar", ""}));
+  assert(fake.loads == 1);
+  // A bad file ends the work and leaves the model as it was without one.
+  fails("E_MODEL paragraphs file: bad paragraphs", [&] { with("bad.tpar"); });
+  fails("E_MODEL paragraphs file: bad paragraphs", [&] { with("bad.tpar"); });
+  fails("E_MODEL", [&] { e.run("a", "vad", "uk", "test.pcm", {}, 0, {}, std::string("p\0q", 3)); });
+  run(e);
+  assert(fake.paragraphs.back().empty());
+  // Another model starts without.
+  with("p.tpar");
+  const auto calls = fake.paragraphs.size();
+  with("p.tpar", "b");
+  assert(fake.paragraphs.size() == calls + 1 && fake.paragraphs.back() == "p.tpar");
+  ::mkfifo("pipe.tpar", 0600);
+  fails("E_MODEL paragraphs file: not a regular file", [&] { with("pipe.tpar"); });
+  std::remove("pipe.tpar");
+  { std::ofstream big("big.tpar"); big.seekp(16 * 1024 * 1024); big << 'x'; }
+  fails("E_MODEL paragraphs file: larger than 16 MiB", [&] { with("big.tpar"); });
+  std::remove("big.tpar");
+}
+// The engine makes paragraphs when a session finishes, so one with words must not just be dropped.
+static void givesParagraphsToAQuietSession() {
+  const std::vector<int16_t> second(16000);
+  for (bool paragraphs : {false, true}) for (bool spoken : {false, true}) {
+    fake = {};
+    fakeSession = {};
+    tiny::Engine e;
+    e.begin(1, "a", "vad", "uk", {}, paragraphs ? "p.tpar" : "");
+    fakeSession.push = [&](size_t) { return spoken ? kPiece : std::string("[]"); };
+    e.push(1, second.data(), second.size());
+    fakeSession.push = [](size_t) { return std::string("[]"); };
+    for (int i = 0; i < 30; ++i) e.push(1, second.data(), second.size());
+    assert(fakeSession.created == 2);
+    assert(fakeSession.finishes == (paragraphs && spoken ? 1 : 0));
+    for (int i = 0; i < 60; ++i) e.push(1, second.data(), second.size());
+    assert(fakeSession.finishes == (paragraphs && spoken ? 1 : 0));  // the next ones said nothing
+  }
+}
+// A replace repeats all words of the session. Hours of them must not cost the words themselves.
+static void losesParagraphsBeforeWords() {
+  tiny::Engine e;
+  begin(e, 1);
+  const int16_t pcm[] = {1};
+  const std::string commit = R"({"type":"commit","words":[{"text":"a"}]})";
+  const std::string huge = R"({"type":"replace","words":[)" + std::string(1024 * 1024, ' ') + "]}";
+  fakeSession.push = [&](size_t) { return "[" + commit + "," + huge + "]"; };
+  assert(e.push(1, pcm, 1) == "[" + batchAt("0.0000", "[" + commit + "]") + "]");
+  fakeSession.push = [&](size_t) { return "[" + huge + "]"; };
+  assert(e.push(1, pcm, 1) == "[]");
+}
+static void detectsTheLanguage() {
+  fake = {};
+  fakeDetector = {};
+  std::ofstream("lid") << "detector";
+  std::ofstream("lidvad") << "vad";
+  std::ofstream("badfile") << "bad";
+  std::ofstream("none").flush();
+  write(std::string("\x00\x40\x00\x80", 4));
+  tiny::Engine e;
+  assert(e.detect(1, "lid", "lidvad", "uk,no-Bokmål", "test.pcm") == R"({"language":"uk","probability":0.8750})");
+  assert(fakeDetector.candidates == "uk,no-Bokmål" && fakeDetector.heard == 2 && fakeDetector.last == -1.f);
+  assert(fakeDetector.active == 0 && fake.loads == 0);  // nothing stays in memory, and no model is needed
+  fakeDetector.result = 0;
+  assert(e.detect(2, "lid", "lidvad", "uk", "test.pcm") == "null");
+  fakeDetector.result = -1;
+  fails("E_SESSION", [&] { e.detect(3, "lid", "lidvad", "uk", "test.pcm"); });
+  fakeDetector.result = 1;
+  fails("E_MODEL detector file: cannot read", [&] { e.detect(4, "gone", "lidvad", "uk", "test.pcm"); });
+  fails("E_MODEL detector file: cannot read", [&] { e.detect(4, ".", "lidvad", "uk", "test.pcm"); });
+  fails("E_MODEL detector file: cannot read", [&] { e.detect(4, "none", "lidvad", "uk", "test.pcm"); });
+  fails("E_MODEL detector file: not a language detector", [&] { e.detect(4, "badfile", "lidvad", "uk", "test.pcm"); });
+  fails("E_MODEL vad file: cannot read", [&] { e.detect(4, "lid", "gone", "uk", "test.pcm"); });
+  fails("E_MODEL vad file: not a Silero VAD", [&] { e.detect(4, "lid", "badfile", "uk", "test.pcm"); });
+  fails("E_PCM", [&] { e.detect(4, "lid", "lidvad", "uk", "gone.pcm"); });
+  for (const std::string& languages : {std::string(), std::string("u\0k", 3), std::string(70000, 'a')})
+    fails("E_SESSION bad languages", [&] { e.detect(5, "lid", "lidvad", languages, "test.pcm"); });
+  e.cancel(6);
+  fails("E_CANCELLED", [&] { e.detect(6, "lid", "lidvad", "uk", "test.pcm"); });
+  e.begin(7, "a", "vad", "uk");
+  fails("E_BUSY", [&] { e.detect(8, "lid", "lidvad", "uk", "test.pcm"); });
+  e.discard();
+  assert(fakeDetector.active == 0);
+}
+static void detectsFromTheFirstMinuteOnly() {
+  fakeDetector = {};
+  tiny::Engine e;
+  // As the platforms do it: decode until nothing more is wanted.
+  e.openDetection(1, "lid", "lidvad", "uk");
+  const auto pcm = std::vector<int16_t>(2 * 44100, 16384);
+  int blocks = 0;
+  for (; e.wants() && blocks < 1000; ++blocks) e.feed(pcm.data(), 44100, 44100, 2);
+  assert(blocks >= 60 && blocks <= 62);
+  assert(e.closeDetection() == R"({"language":"uk","probability":0.8750})");
+  assert(fakeDetector.heard == 60 * 16000);
+  assert(std::abs(fakeDetector.last - 0.5f) < 0.01f);
+  write(std::string(90 * 32000, '\1'));
+  e.detect(2, "lid", "lidvad", "uk", "test.pcm");
+  assert(fakeDetector.heard == 60 * 16000);
+  // Nothing heard, a cancel on the way, and the wrong end.
+  e.openDetection(3, "lid", "lidvad", "uk");
+  fails("E_PCM", [&] { try { e.closeDetection(); } catch (...) { e.discard(); throw; } });
+  e.openDetection(4, "lid", "lidvad", "uk");
+  e.cancel(4);
+  fails("E_CANCELLED", [&] { try { e.feed(pcm.data(), 100); } catch (...) { e.discard(); throw; } });
+  e.openDetection(5, "lid", "lidvad", "uk");
+  e.feed(pcm.data(), 100);
+  fails("E_SESSION", [&] { e.closeFile(); });
+  e.discard();
+  fails("E_SESSION", [&] { e.closeDetection(); });
+  e.openFile(6, "a", "vad", "uk", 1);
+  assert(e.wants());
+  try { e.closeDetection(); assert(false); } catch (const std::runtime_error& ex) { assert(!std::strcmp(ex.what(), "E_SESSION")); }
+  e.discard();
+  assert(fakeDetector.active == 0);
+  for (const char* file : {"lid", "lidvad", "badfile", "none"}) std::remove(file);
+}
+
 int main() {
   neverWaitsForAPipe();
   acceptsRegularFilesOnly();
@@ -665,5 +811,10 @@ int main() {
   resamplesFilesInBlocksOfAnySize();
   resamplesWithoutAliasing();
   reportsAboutAHundredSteps();
+  setsParagraphsWithoutAnotherLoad();
+  givesParagraphsToAQuietSession();
+  losesParagraphsBeforeWords();
+  detectsTheLanguage();
+  detectsFromTheFirstMinuteOnly();
   std::puts("engine: all cases ran");
 }

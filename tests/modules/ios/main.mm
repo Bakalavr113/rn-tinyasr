@@ -17,8 +17,9 @@ void fake_go();
 int fake_models();
 int fake_loads();
 int fake_pushes();
+int fake_objects();  // models, files, sessions and detectors that are not freed
 }
-enum { LOAD = 1, PUSH, NEXT, FINISH, FREE, HEAR };
+enum { LOAD = 1, PUSH, NEXT, FINISH, FREE, HEAR, DETECT };
 static const char *kNoLanguage = "E_ASR | E_SESSION no such language, only: uk, no-Bokmål 🙂";
 static const char *kWords =
   "[[{\"type\":\"commit\",\"words\":[{\"text\":\"Привіт 🙂\",\"start\":0,\"end\":1}]}]]";
@@ -49,11 +50,11 @@ static RCTPromiseResolveBlock ok(Pending r) {
 static RCTPromiseRejectBlock no(Pending r) {
   return ^(NSString *c, NSString *text, NSError *) { r->settle([NSString stringWithFormat:@"%@ | %@", c, text]); };
 }
-static NSString *terms = @"";  // of the next calls
+static NSString *terms = @"", *paragraphs = @"";  // of the next calls
 static Pending run(RNTinyASR *m, NSString *path, NSString *model = @"model", NSString *language = @"uk",
                    BOOL decode = NO) {
   auto r = pending();
-  [m transcribe:model vad:@"vad" language:language terms:terms path:path id:++lastId decode:decode resolve:ok(r) reject:no(r)];
+  [m transcribe:model vad:@"vad" language:language terms:terms paragraphs:paragraphs path:path id:++lastId decode:decode resolve:ok(r) reject:no(r)];
   return r;
 }
 static Pending load(RNTinyASR *m, NSString *model) {
@@ -63,7 +64,7 @@ static Pending load(RNTinyASR *m, NSString *model) {
 }
 static Pending begin(RNTinyASR *m, int job, NSString *language = @"uk") {
   auto r = pending();
-  [m begin:job model:@"model" vad:@"vad" language:language terms:terms resolve:ok(r) reject:no(r)];
+  [m begin:job model:@"model" vad:@"vad" language:language terms:terms paragraphs:paragraphs resolve:ok(r) reject:no(r)];
   return r;
 }
 static Pending push(RNTinyASR *m, int job, NSString *pcm = @"AAA=") {
@@ -78,7 +79,7 @@ static Pending finish(RNTinyASR *m, int job) {
 }
 static Pending listen(RNTinyASR *m, int job) {
   auto r = pending();
-  [m listen:job model:@"model" vad:@"vad" language:@"uk" terms:terms resolve:ok(r) reject:no(r)];
+  [m listen:job model:@"model" vad:@"vad" language:@"uk" terms:terms paragraphs:paragraphs resolve:ok(r) reject:no(r)];
   return r;
 }
 static Pending stopListening(RNTinyASR *m, int job) {
@@ -329,6 +330,83 @@ static void keepsASessionToItself() {
   [m invalidate];
   expect("E_ASR | E_CANCELLED", finish(m, 506));
   expectNoModel();
+}
+static std::string withLine(std::string json) {
+  return json.replace(json.find("}]}]"), 2, "},{\"text\":\"\\n\\n\",\"start\":1,\"end\":1,\"join\":true}]");
+}
+static void passesParagraphsOn() {
+  RNTinyASR *m = [RNTinyASR new];
+  paragraphs = @"p 🙂.tpar";
+  for (NSString *path in @[@"short.pcm", @"long.wav"])
+    expect(withLine(kWords), run(m, path, @"model", @"uk", [path hasSuffix:@"wav"]));
+  expect("true", begin(m, 560));
+  expect(withLine(final(0)), finish(m, 560));
+  takeEvents();
+  auto r = listen(m, 562);
+  takeEvents(1);
+  expect("true", stopListening(m, 562));
+  expect(withLine(ended("stopped", 0)), r);
+  for (NSString *bad in @[@"bad.tpar", @"pipe"]) {
+    const std::string why = std::string("E_ASR | E_MODEL paragraphs file: ") +
+      ([bad isEqual:@"pipe"] ? "not a regular file" : "bad paragraphs");
+    paragraphs = bad;
+    expect(why, run(m, @"short.pcm"));
+    expect(why, begin(m, 561));
+    expect(why, listen(m, 563));
+  }
+  paragraphs = @"";
+  expect(kWords, run(m, @"short.pcm"));
+  [m invalidate];
+  expectNoModel();
+}
+static Pending detect(RNTinyASR *m, NSString *path, NSString *detector = @"detector", NSString *vad = @"voice",
+                      NSString *languages = @"no-Bokmål,uk") {
+  auto r = pending();
+  [m detect:++lastId detector:detector vad:vad languages:languages path:path decode:[path hasSuffix:@"wav"]
+    resolve:ok(r) reject:no(r)];
+  return r;
+}
+static void detectsTheLanguage() {
+  RNTinyASR *m = [RNTinyASR new];
+  // A minute is enough of 500 seconds. No model is loaded.
+  const int loaded = fake_loads();
+  takeEvents();
+  for (NSString *path in @[@"long.pcm", @"long.wav"])
+    expect("{\"language\":\"no-Bokmål\",\"probability\":0.6000}", detect(m, path));
+  expect("{\"language\":\"no-Bokmål\",\"probability\":0.0100}", detect(m, @"запис 🙂.pcm"));
+  expect("null", detect(m, @"short.pcm", @"detector", @"voice", @"xx"));
+  check(takeEvents().empty(), "a progress of the detection");
+  state(m, "unloaded");
+  check(fake_loads() == loaded && fake_objects() == 0, "something stayed in memory");
+  for (NSString *path in @[@"missing.pcm", @"missing.wav", @"pipe"]) expect("E_ASR | E_PCM", detect(m, path));
+  expect("E_ASR | E_MODEL detector file: cannot read", detect(m, @"short.pcm", @"missing"));
+  expect("E_ASR | E_MODEL detector file: cannot read", detect(m, @"long.wav", @"pipe"));
+  expect("E_ASR | E_MODEL detector file: not a language detector", detect(m, @"long.wav", @"bad"));
+  expect("E_ASR | E_MODEL vad file: not a Silero VAD", detect(m, @"short.pcm", @"detector", @"bad"));
+  // One thing at a time, and the model of a language stays.
+  expect("true", load(m, @"model"));
+  expect("true", begin(m, 570));
+  expect("E_BUSY | Busy", detect(m, @"short.pcm"));
+  expect("true", cancel(m, 570));
+  fake_hold(DETECT);
+  auto cut = detect(m, @"long.wav");
+  waitUntilHeld();
+  expect("E_BUSY | Busy", run(m, @"short.pcm"));
+  auto gone = cancel(m, lastId - 1);
+  fake_go();
+  expect("E_ASR | E_CANCELLED", cut);
+  expect("true", gone);
+  state(m, "ready");
+  expect(kWords, run(m, @"short.pcm"));
+  fake_hold(DETECT);
+  cut = detect(m, @"short.pcm");
+  waitUntilHeld();
+  [m invalidate];
+  fake_go();
+  expect("E_ASR | E_CANCELLED", cut);
+  expectNoModel();
+  for (int i = 0; i < 200 && fake_objects(); ++i) usleep(10000);
+  check(fake_objects() == 0, "a detector stayed in memory");
 }
 static void passesTermsOn() {
   RNTinyASR *m = [RNTinyASR new];
@@ -680,6 +758,8 @@ int main() {
     keepsASessionToItself();
     listens();
     passesTermsOn();
+    passesParagraphsOn();
+    detectsTheLanguage();
     downloadsModels();
     sharesAndCancelsDownloads();
     downloadsBesideTheRecognition();

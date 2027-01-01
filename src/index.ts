@@ -4,8 +4,12 @@ import {mayRecord} from './microphone';
 import {archives, languages, revision} from './catalog';
 
 export {TinyASRError, type ErrorReason} from './errors';
+export {toSrt, toVtt} from './subtitles';
 
-/** Times are seconds from the start of the audio. `join`: no space before this word. */
+/**
+ * Times are seconds from the start of the audio. `join`: no space before this word.
+ * With `paragraphs` some words are only a line break, "\n" or "\n\n".
+ */
 export type Word = {text: string; start: number; end: number; join?: boolean};
 export type Request = {model: string; vad: string; language: string; pcm: string};
 
@@ -21,16 +25,31 @@ export type Terms = {
   /** Names and rare words to expect, about 30 at most. They become likelier, not certain, and take more time. */
   terms?: readonly string[];
 };
-export type TranscribeOptions = ModelFiles & Terms & {
+export type Paragraphs = {
+  /** The file of downloadExtra('paragraphs'): adds line breaks to texts over about 300 characters. */
+  paragraphs?: string;
+};
+export type AudioFile =
+  | {/** Headerless PCM16LE, mono, 16 kHz. */ pcm: string; audio?: undefined}
+  | {/** WAV, M4A or MP3. On Android also a `content://` URI of a regular file. */ audio: string; pcm?: undefined};
+export type TranscribeOptions = ModelFiles & Terms & Paragraphs & AudioFile & {
   language: string;
   /** The recognized share, 0 to 1, in steps of a hundredth, and the length of the audio in seconds (0: unknown). */
   onProgress?: (progress: number, duration: number) => void;
   signal?: Signal;
-} & (
-  | {/** Headerless PCM16LE, mono, 16 kHz. */ pcm: string; audio?: undefined}
-  | {/** WAV, M4A or MP3. On Android also a `content://` URI of a regular file. */ audio: string; pcm?: undefined}
-);
-export type LiveOptions = ModelFiles & Terms & {
+};
+export type DetectOptions = AudioFile & {
+  /** The file of downloadExtra('detector'). */
+  detector: string;
+  vad: string;
+  /** The codes to choose from. Fewer make fewer mistakes. By default all of getSupportedLanguages(). */
+  languages?: readonly string[];
+  signal?: Signal;
+};
+/** `probability`: 0 to 1, among the languages to choose from. */
+export type Detection = {language: string; probability: number};
+/** `paragraphs` come with the result only: onPartial and onFinal never get line breaks. */
+export type LiveOptions = ModelFiles & Terms & Paragraphs & {
   language: string;
   /** All words that are not final yet. Each call replaces the last one. */
   onPartial?: (words: Word[]) => void;
@@ -65,6 +84,8 @@ export type DownloadOptions = {
   /** A folder on your own server with the same archives, such as `en-ru-uk.tzf.gz`. Their hashes are checked too. */
   baseUrl?: string;
 };
+/** What `detectLanguage()` and the option `paragraphs` need. */
+export type ExtraFiles = {detector: {detector: string; vad: string}; paragraphs: {paragraphs: string}};
 export type ModelState = 'unloaded' | 'loading' | 'ready';
 
 type Event = {type: 'commit' | 'replace'; words: Word[]} | {type: 'partial'; open: Word[]; tail: Word[]} |
@@ -94,6 +115,13 @@ function join(terms: readonly string[] = []): string {
   const text = terms.map(term => term.trim().replace(/\s+/g, ' ')).filter(Boolean).join(' . ');
   if (text.length > 10000) throw bad();
   return text;
+}
+const paragraphsOf = ({paragraphs}: Paragraphs) => (paragraphs === undefined ? '' : toPath(paragraphs));
+/** The path for the native side, and whether it is a format to decode. */
+function audioOf({pcm, audio}: AudioFile): [string, boolean] {
+  const path = isContent(audio) ? audio as string : toPath((audio ?? pcm) as string);
+  if (audio !== undefined && pcm !== undefined) throw new TinyASRError('E_ARGUMENT', 'Expected audio or pcm, not both');
+  return [path, audio !== undefined];
 }
 function requireLanguage(language: string) {
   // Latin letters with marks too: the engine has "no-Bokmål".
@@ -125,20 +153,28 @@ class Transcript {
   readonly words: Word[] = [];
   silent = false;
   private readonly options: LiveOptions;
+  private session = {offset: 0, from: 0}; // where the words of the engine's present session begin
   constructor(options: LiveOptions) { this.options = options; }
   add(batches: Batch[]) {
     const final: Word[] = [];
     const pauses: {at: number; finished: number}[] = [];
     let partial: Word[] | undefined;
     for (const {offset, events} of batches) {
+      if (offset !== this.session.offset) this.session = {offset, from: this.words.length};
       const move = (words: Word[]) => words.map(w => ({...w, start: w.start + offset, end: w.end + offset}));
       for (const event of events) {
-        if (event.type === 'commit') final.push(...move(event.words));
+        if (event.type === 'commit') {
+          const words = move(event.words);
+          final.push(...words);
+          this.words.push(...words);
+        } else if (event.type === 'replace') { // the same words with their line breaks
+          this.words.length = this.session.from;
+          for (const word of move(event.words)) this.words.push(word);
+        }
         else if (event.type === 'partial') partial = move([...event.open, ...event.tail]);
         else if (event.type === 'eou') pauses.push({at: event.at + offset, finished: event.p});
       }
     }
-    this.words.push(...final);
     if (this.silent) return;
     if (final.length) call(this.options.onFinal, final);
     if (partial) call(this.options.onPartial, partial);
@@ -148,10 +184,9 @@ class Transcript {
 
 /** Recognizes a recorded file. */
 export async function transcribe(options: TranscribeOptions): Promise<Word[]> {
-  const {language, pcm, audio, onProgress, signal} = options;
+  const {language, onProgress, signal} = options;
   const model = toPath(options.model), vad = toPath(options.vad), terms = join(options.terms);
-  const path = isContent(audio) ? audio as string : toPath((audio ?? pcm) as string);
-  if (audio !== undefined && pcm !== undefined) throw new TinyASRError('E_ARGUMENT', 'Expected audio or pcm, not both');
+  const paragraphs = paragraphsOf(options), [path, decode] = audioOf(options);
   requireLanguage(language);
   const id = ++lastId;
   const events = onProgress && Native.onEvent(e => {
@@ -160,7 +195,7 @@ export async function transcribe(options: TranscribeOptions): Promise<Word[]> {
   });
   try {
     const json = await run(id, signal, () =>
-      Native.transcribe(model, vad, language, terms, path, id, audio !== undefined));
+      Native.transcribe(model, vad, language, terms, paragraphs, path, id, decode));
     const words: Word[] = [];
     for (const events of JSON.parse(json) as Event[][]) for (const event of events) {
       if (event.type === 'replace') words.length = 0;
@@ -170,6 +205,19 @@ export async function transcribe(options: TranscribeOptions): Promise<Word[]> {
   } finally {
     events?.remove();
   }
+}
+
+/**
+ * Finds the language of a recording from its first minute, or null without speech. Needs no model of a language.
+ * It always names the likeliest one, so look at `probability`: below 0.75 it may be wrong.
+ */
+export async function detectLanguage(options: DetectOptions): Promise<Detection | null> {
+  const {languages: codes = Object.keys(languages), signal} = options;
+  const detector = toPath(options.detector), vad = toPath(options.vad), [path, decode] = audioOf(options);
+  if (!Array.isArray(codes) || !codes.length) throw new TinyASRError('E_ARGUMENT', 'Expected languages as a list of codes');
+  codes.forEach(requireLanguage);
+  const id = ++lastId;
+  return JSON.parse(await run(id, signal, () => Native.detect(id, detector, vad, codes.join(','), path, decode)));
 }
 
 /** Loads the model ahead of the first use. Otherwise the first call does it. */
@@ -201,15 +249,21 @@ const nameOf = (archive: string) => archive.replace('.', `-${archives[archive]!.
 /** The codes that downloadModel() knows. */
 export const getSupportedLanguages = (): string[] => Object.keys(languages).sort();
 
+type OnDownload = (progress: number, totalBytes: number) => void;
+
 /**
  * Downloads the model of a language and the VAD, checks their hashes and keeps them in the app's private folder.
- * Files that are there already need no network. The only function of this library that uses it.
+ * Files that are there already need no network. Only this function and downloadExtra() use it.
  * `onProgress` gets the share of both files together, 0 to 1, and their size in bytes.
  */
-export async function downloadModel(language: string, onProgress?: (progress: number, totalBytes: number) => void,
+export async function downloadModel(language: string, onProgress?: OnDownload, options?: DownloadOptions): Promise<ModelFiles> {
+  const [model, vad] = await download([modelOf(language), VAD], onProgress, options);
+  return {model: model!, vad: vad!};
+}
+async function download(files: string[], onProgress?: OnDownload,
   {signal, baseUrl = `https://raw.githubusercontent.com/dkaraush/tinyasr/${revision}/models`}: DownloadOptions = {},
-): Promise<ModelFiles> {
-  const jobs = [modelOf(language), VAD].map(archive =>
+): Promise<string[]> {
+  const jobs = files.map(archive =>
     ({...archives[archive]!, archive, id: ++lastId, share: 0, ready: false}));
   if (typeof baseUrl !== 'string' || !/^https?:\/\/[\w.-]+(:\d+)?(\/[!-~]*)?$/.test(baseUrl))
     throw new TinyASRError('E_ARGUMENT', 'Expected baseUrl as an http(s) URL, percent-encoded');
@@ -248,7 +302,7 @@ export async function downloadModel(language: string, onProgress?: (progress: nu
       }
     }));
     if (failure) throw failure;
-    return {model: paths[0]!, vad: paths[1]!};
+    return paths;
   } finally {
     events.remove();
   }
@@ -256,11 +310,31 @@ export async function downloadModel(language: string, onProgress?: (progress: nu
 
 /** The files that downloadModel() left for a language, or null. Needs no network. */
 export async function getDownloadedModel(language: string): Promise<ModelFiles | null> {
-  const names = [modelOf(language), VAD].map(nameOf);
-  try {
-    const [model, vad] = await Promise.all(names.map(name => Native.downloaded(name)));
-    return model && vad ? {model, vad} : null;
-  } catch (e) { throw typed(e); }
+  const [model, vad] = await find([modelOf(language), VAD]);
+  return model && vad ? {model, vad} : null;
+}
+async function find(files: string[]): Promise<string[]> {
+  try { return await Promise.all(files.map(file => Native.downloaded(nameOf(file)))); } catch (e) { throw typed(e); }
+}
+
+const extras: Record<keyof ExtraFiles, string[]> = {detector: ['tinylid.bin', VAD], paragraphs: ['tinypar.tpar']};
+function extraOf(name: keyof ExtraFiles): string[] {
+  if (!Object.hasOwn(extras, String(name))) throw new TinyASRError('E_ARGUMENT', 'Expected "detector" or "paragraphs"');
+  return extras[name];
+}
+/** The paths as the options of detectLanguage() or transcribe(). */
+const asOptions = <T extends keyof ExtraFiles>(name: T, [file, vad]: string[]) =>
+  (name === 'detector' ? {detector: file, vad} : {paragraphs: file}) as ExtraFiles[T];
+
+/** Like downloadModel(), for detectLanguage() (6 MB) or the option `paragraphs` (under 1 MB). One file for all languages. */
+export async function downloadExtra<T extends keyof ExtraFiles>(name: T, onProgress?: OnDownload, options?: DownloadOptions,
+): Promise<ExtraFiles[T]> {
+  return asOptions(name, await download(extraOf(name), onProgress, options));
+}
+/** The files that downloadExtra() left, or null. Needs no network. */
+export async function getDownloadedExtra<T extends keyof ExtraFiles>(name: T): Promise<ExtraFiles[T] | null> {
+  const files = await find(extraOf(name));
+  return files.every(Boolean) ? asOptions(name, files) : null;
 }
 
 /**
@@ -290,9 +364,10 @@ function base64(samples: Int16Array | Float32Array, from: number, to: number) {
 export async function createSession(options: LiveOptions): Promise<Session> {
   const {language, signal} = options;
   const model = toPath(options.model), vad = toPath(options.vad), terms = join(options.terms);
+  const paragraphs = paragraphsOf(options);
   requireLanguage(language);
   const id = ++lastId;
-  await run(id, signal, () => Native.begin(id, model, vad, language, terms));
+  await run(id, signal, () => Native.begin(id, model, vad, language, terms, paragraphs));
 
   const transcript = new Transcript(options);
   let queue: Promise<unknown> = Promise.resolve();
@@ -362,6 +437,7 @@ export async function createSession(options: LiveOptions): Promise<Session> {
 export async function startListening(options: LiveOptions): Promise<Recorder> {
   const {language, signal} = options;
   const model = toPath(options.model), vad = toPath(options.vad), terms = join(options.terms);
+  const paragraphs = paragraphsOf(options);
   requireLanguage(language);
   if (signal?.aborted) throw new TinyASRError('E_CANCELLED');
   if (!(await mayRecord())) throw new TinyASRError('E_PERMISSION');
@@ -378,7 +454,7 @@ export async function startListening(options: LiveOptions): Promise<Recorder> {
   });
   const listen = async (): Promise<Recording> => {
     try {
-      const json = await run(id, signal, () => Native.listen(id, model, vad, language, terms));
+      const json = await run(id, signal, () => Native.listen(id, model, vad, language, terms, paragraphs));
       const {reason, batches} = JSON.parse(json) as {reason: Recording['reason']; batches: Batch[]};
       transcript.add(batches);
       return {words: transcript.words, reason};
