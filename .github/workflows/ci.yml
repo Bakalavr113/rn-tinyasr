@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: node --experimental-strip-types --test tests/index.test.mjs tests/models.test.mjs
+      - run: node --experimental-strip-types --test tests/index.test.mjs tests/models.test.mjs tests/plugin.test.mjs
   sandbox:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -1,8 +1,16 @@
 {
   "name": "rn-tinyasr",
-  "version": "0.2.0",
-  "description": "On-device speech recognition for React Native: files, streams and the microphone",
-  "keywords": ["react-native", "expo", "speech-to-text", "speech-recognition", "asr", "offline", "on-device", "transcription"],
+  "version": "0.3.0",
+  "description": "Offline speech-to-text for React Native and Expo, powered by TinyASR: files, microphone and streams",
+  "keywords": [
+    "react-native", "expo", "expo-plugin", "config-plugin", "ios", "android", "turbo-module", "new-architecture",
+    "native-module", "speech-to-text", "speech-recognition", "voice-to-text", "voice-recognition",
+    "automatic-speech-recognition", "asr", "stt", "transcription", "transcribe", "audio-transcription",
+    "live-transcription", "real-time", "streaming", "dictation", "voice", "voice-input", "speech", "audio",
+    "microphone", "subtitles", "word-timestamps", "vad", "voice-activity-detection", "offline",
+    "offline-speech-recognition", "on-device", "on-device-ai", "edge-ai", "privacy", "machine-learning", "tinyasr",
+    "multilingual", "ukrainian"
+  ],
   "license": "MIT",
   "author": "Stas Shmiriov",
   "homepage": "https://github.com/Bakalavr113/rn-tinyasr#readme",
@@ -13,9 +21,11 @@
   "types": "src/index.ts",
   "sideEffects": false,
   "peerDependencies": {
+    "expo": "*",
     "react": "*",
     "react-native": ">=0.80"
   },
+  "peerDependenciesMeta": {"expo": {"optional": true}},
   "codegenConfig": {
     "name": "TinyASRSpec",
     "type": "modules",
@@ -40,6 +50,7 @@
     "vendor/android/x86_64/libtinyasr.a",
     "vendor/TinyASR.xcframework",
     "RNTinyASR.podspec",
+    "app.plugin.js",
     "scripts/models.mjs",
     "scripts/models.json",
     "CHANGELOG.md",

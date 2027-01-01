@@ -2,7 +2,7 @@
 
 Two screens to try the library. **Speech**: listen to the microphone with partial and final words, recognize a file
 or the bundled Ukrainian recording with progress and cancel, load and release the model, copy the text
-and measure the speed. **Models**: download, cancel, delete and use models of other languages. Expo development build, New Architecture. It does not run in Expo Go.
+and measure the speed. **Models**: download, cancel, delete and use models of other languages. Expo development build with the library's config plugin, New Architecture. It does not run in Expo Go.
 
 ## Requirements
 
