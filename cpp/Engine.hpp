@@ -443,14 +443,16 @@ class Engine {
     const size_t speech = std::max<int64_t>(0, tinylid_speech(ear->detector.get(), audio.data(), audio.size(),
                                                               ear->voice.data()));
     ear->paused = speech > ear->speech ? 0 : ear->paused + 1;
+    if (speech > ear->speech) quiet = 0;  // somebody speaks, though there are no words yet
     ear->speech = speech;
     const bool full = audio.size() >= restartAfter;
     if (!end && speech < second) {
-      if (!full) return;
-      audio.erase(audio.begin(), audio.end() - again);
-      ear->checked = audio.size();
-      ear->speech = 0;
-      return;
+      // Only silence is dropped, early: a slow phone need not go through it again.
+      if (!speech && audio.size() >= 2 * again) {
+        audio.erase(audio.begin(), audio.end() - again);
+        ear->checked = audio.size();
+      }
+      if (!full || !speech) return;
     }
     const auto answer = ask(ear->detector, audio, ear->languages);
     const float least = speech >= 10 * second ? 0 : speech >= 5 * second ? 0.6f : speech >= 2 * second ? 0.75f : 0.85f;
@@ -669,7 +671,7 @@ public:
       if (capture.closed()) tell();
       const auto news = push(id, block.data(), n);
       if (news != "[]") emit(news);
-      if (autoStop && quiet >= (!anyWords ? 10 * second : finished ? second * 3 / 2 : 4 * second)) capture.close("silence");
+      if (autoStop && quiet >= (!anyWords ? 10 * second : finished && !shown ? second * 3 / 2 : 4 * second)) capture.close("silence");
     }
     check(id);
     tell();

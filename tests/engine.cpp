@@ -2,7 +2,9 @@
 #include "Engine.hpp"
 #include "session-fake.hpp"
 #include "detector-fake.hpp"
+#include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -982,6 +984,69 @@ static void stopsByItselfAfterTheLastWord() {
     assert(quiet <= c.quiet + 2.2);  // the last block and what waited in the buffer
   }
 }
+// Pushes tenths of a second until the recording ends by itself; how many seconds that took.
+static double stopsAfter(tiny::Engine& e, int id) {
+  e.capture.begin();
+  std::atomic<int> taken{0};
+  std::thread microphone([&] {
+    const std::vector<int16_t> tenth(1600);
+    for (int i = 0; i < 400 && !e.capture.closed(); ++i) {
+      e.capture.push(tenth.data(), tenth.size());
+      ++taken;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    e.capture.close("stopped");
+  });
+  const auto end = e.listen(id, [](const std::string&) {}, {}, true);
+  microphone.join();
+  assert(end.find(R"({"reason":"silence")") == 0);
+  return taken / 10.;
+}
+static void waitsForASpeakerWhoseLanguageIsUnclear() {
+  DetectorFiles files;
+  fake = {};
+  fakeSession = {};
+  fakeDetector = {};
+  fakeDetector.probability = 0.3f;
+  // Silence for 8.5 s, then 4 s of speech in no clear language.
+  size_t last = 0, heard = 0;
+  fakeDetector.speech = [&](size_t n) {
+    heard += n > last ? n - last : 8000;  // silence is dropped from the front
+    last = n;
+    return heard <= 136000 ? size_t(0) : std::min<size_t>({heard - 136000, 64000, n});
+  };
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  tiny::Engine e;
+  e.begin(1, "a", "vad", "", {}, {}, "lid");
+  assert(stopsAfter(e, 1) >= 13);
+}
+static void keepsAShortWordBeforeALongSilence() {
+  DetectorFiles files;
+  fake = {};
+  fakeSession = {};
+  fakeDetector = {};
+  fakeDetector.speech = [](size_t n) { return std::min<size_t>(n, 12800); };
+  fakeSession.push = [](size_t) { return std::string("[]"); };
+  tiny::Engine e;
+  e.begin(1, "a", "vad", "", {}, {}, "lid");
+  const std::vector<int16_t> half(8000);
+  for (int i = 0; i < 70; ++i) e.push(1, half.data(), half.size());
+  assert(fakeSession.created >= 1);
+  assert(fakeSession.count >= 35 * 16000);
+}
+static void waitsLongerOnceTheNextSentenceBegan() {
+  fakeSession = {};
+  tiny::Engine e;
+  begin(e, 1);
+  int pushes = 0;
+  fakeSession.push = [&](size_t) {
+    ++pushes;
+    if (pushes == 2) return std::string(R"([{"type":"commit","words":[{"text":"a"}]},{"type":"eou","at":1.5,"p":0.93}])");
+    if (pushes == 4) return std::string(R"([{"type":"partial","open":[{"text":"b"}],"tail":[]}])");
+    return std::string("[]");
+  };
+  assert(stopsAfter(e, 1) >= 4);
+}
 
 int main() {
   neverWaitsForAPipe();
@@ -1025,5 +1090,8 @@ int main() {
   choosesTheLanguageOnceItIsSure();
   choosesTheLanguageAtThePauseOrTheEnd();
   stopsByItselfAfterTheLastWord();
+  waitsForASpeakerWhoseLanguageIsUnclear();
+  keepsAShortWordBeforeALongSilence();
+  waitsLongerOnceTheNextSentenceBegan();
   std::puts("engine: all cases ran");
 }

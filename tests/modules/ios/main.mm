@@ -872,10 +872,11 @@ int main() {
       RNTinyASR *quick = [RNTinyASR new];
       auto a = run(quick, @"short.pcm", @"bad"), b = i % 2 ? unload(quick) : begin(quick, 9000 + i);
       if (i % 3 == 0) usleep(1000);
-      if (i % 5 == 0) cancel(quick, 9000 + i);
+      const auto c = i % 5 ? nullptr : cancel(quick, 9000 + i);
       [quick invalidate];
       quick = nil;
       a->get(); b->get();
+      if (c) c->get();  // else its answer may come while the process ends
       if (a->settled != 1 || b->settled != 1) { std::fprintf(stderr, "reload %d\n", i); return 1; }
     }
     expectNoModel();
