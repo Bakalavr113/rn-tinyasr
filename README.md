@@ -6,7 +6,8 @@ Speech recognition on the device for React Native. No server for your audio, no 
 - The microphone, with partial and final words
 - Your own audio stream, pushed from JavaScript
 - Start and end time of every word, and subtitles from them: SRT and WebVTT
-- The language of a recording, and paragraphs in long texts
+- The language, found by itself among those you expect, and paragraphs in long texts
+- A React hook for a microphone button that can stop by itself
 - Names and rare words you expect, as hints
 - Models for [94 language codes](#models), downloaded in the app or shipped with it
 - iOS and Android through one API; the engine comes compiled, so you do not need Rust
@@ -43,7 +44,7 @@ Microphone only: add `NSMicrophoneUsageDescription` to `Info.plist` and `android
 ## Quick start
 
 ```ts
-import {downloadModel, transcribe} from 'rn-tinyasr';
+import {downloadModel, toText, transcribe} from 'rn-tinyasr';
 
 const files = await downloadModel('uk', progress => setProgress(progress)); // 35 MB, only the first time
 const words = await transcribe({
@@ -51,6 +52,7 @@ const words = await transcribe({
   language: 'uk',
   audio: 'file:///path/to/recording.m4a',
   onProgress: share => setShare(share),
+  onWords: words => setText(text => text + toText(words)), // optional: as they come, each word once
 });
 console.log(words); // [{text: 'Добрий', start: 0.1, end: 0.5}, ...]
 ```
@@ -60,6 +62,22 @@ To ship the model inside the app instead, without any network, see [Bundle a mod
 Recordings are on the device: `file://` URIs or absolute paths. On Android `audio` may also be a `content://` URI, as file pickers return. Some cloud providers stream the file instead of opening it, which fails with `E_PCM`, or download it first, which `signal` cannot interrupt: copy such files into the app before.
 
 ## The microphone
+
+In a component:
+
+```tsx
+import {getDownloadedModel, useSpeechRecognition} from 'rn-tinyasr';
+
+const {start, stop, cancel, status, text, draft, error} = useSpeechRecognition(
+  files && {...files, language: 'uk', autoStop: true}, // null until the model is there
+);
+<Button title={status === 'listening' ? 'Stop' : 'Speak'} onPress={status === 'listening' ? stop : start} />
+<Text>{text} {draft}</Text>
+```
+
+`status` is `idle`, `starting`, `listening` or `finishing`. There are also `words`, `language` and `reason`. The recording is cancelled when the component goes away.
+
+The same without React:
 
 ```ts
 import {startListening} from 'rn-tinyasr';
@@ -75,7 +93,10 @@ const {words, reason} = await recorder.stop();
 
 Call it from a button. It asks for the permission, and nothing else in the library opens the microphone. Audio stays in a memory buffer of 8 seconds and is neither stored nor sent.
 
-The recording also ends by itself, with the words up to that point: `reason` is `interrupted` (a call or another app), `background` (the app left the screen) or `overrun` (the phone was 8 seconds behind). Await `recorder.done` to learn of it.
+- `autoStop: true` ends the recording after the speaker: 1.5 seconds after a sentence that sounded complete, 4 after one that did not, 10 if nobody says a word. `reason` is then `silence`. On 80 read Ukrainian sentences it cut off none and stopped about 2 seconds after the last word. A speaker who thinks for longer is cut off, so leave it out for dictating long texts.
+- `lowPower: true` changes the drafts less often. On a Mac it took 40 % less processor time for 15 minutes of Ukrainian speech, with the same error rate of the final words (7.4 %). The effect on a phone battery has not been measured.
+
+The recording also ends by itself, with the words up to that point, in other cases: `reason` is `interrupted` (a call or another app), `background` (the app left the screen) or `overrun` (the phone was 8 seconds behind). Await `recorder.done` to learn of it.
 
 ## Your own stream
 
@@ -110,7 +131,16 @@ await transcribe({model, vad, language: 'uk', audio, terms: ['Ковальчук
 
 ## Which language?
 
-A recognition takes one language. If you do not know it, ask first:
+If the model knows all languages you expect, let it choose:
+
+```ts
+const {detector} = await downloadExtra('detector');
+await transcribe({...files, language: 'auto', detector, languages: ['uk', 'en'], audio, onLanguage: show});
+```
+
+This works in all three functions and the hook. `languages` must be in the model; by default they are all of it, for example `en`, `ru` and `uk`. In live speech the first words come later, once the language is clear: after 3 seconds on average in our 80 Ukrainian recordings, 8.5 at most. One of the 80 was taken for Russian. A recording has one language; a later change is not noticed. If nobody speaks in the first minute of a file, the first of `languages` is used and `onLanguage` is not called.
+
+To choose the model too, ask first:
 
 ```ts
 import {detectLanguage, downloadExtra, downloadModel, transcribe} from 'rn-tinyasr';
@@ -142,7 +172,7 @@ Other languages were tried with one synthetic sentence each (English, Russian, F
 ```ts
 const {paragraphs} = await downloadExtra('paragraphs'); // under 1 MB
 const words = await transcribe({...files, language: 'uk', audio, paragraphs});
-const text = words.reduce((all, w) => all + (all && !w.join ? ' ' : '') + w.text, '');
+const text = toText(words);
 ```
 
 Line breaks come as words of their own, `{text: '\n\n', join: true}` or `'\n'`. The other words stay the same. Texts under about 300 characters stay in one piece.
@@ -161,14 +191,29 @@ const srt = toSrt(await transcribe({...files, language: 'uk', audio}));
 
 Both return the text of a file. A subtitle has at most two lines of 42 characters (21 in Chinese and Japanese) and lasts 1 to 7 seconds, less if the next one comes sooner. They begin at sentences, pauses of a second and paragraphs.
 
+## Search and playback
+
+```ts
+import {findWords, wordAt} from 'rn-tinyasr';
+
+for (const {start} of findWords(words, 'договір')) addMarker(start); // seconds
+const index = wordAt(words, player.currentTime);                     // the word to highlight, -1 before the first
+```
+
+`findWords` ignores case and punctuation and finds phrases and longer forms: `договір` also finds `договірний`, but not `недоговір`.
+
 ## API
 
 | Function | Result |
 |---|---|
-| `transcribe({model, vad, language, audio \| pcm, terms?, paragraphs?, onProgress?, signal?})` | `Promise<Word[]>` |
-| `createSession({model, vad, language, terms?, paragraphs?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{push, finish, cancel}>` |
-| `startListening({model, vad, language, terms?, paragraphs?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{stop, cancel, done}>` |
+| `transcribe({model, vad, language, audio \| pcm, terms?, paragraphs?, detector?, languages?, onLanguage?, onWords?, onProgress?, signal?})` | `Promise<Word[]>` |
+| `createSession({model, vad, language, terms?, paragraphs?, detector?, languages?, lowPower?, onLanguage?, onPartial?, onFinal?, onPause?, signal?})` | `Promise<{push, finish, cancel}>` |
+| `startListening({...the same, autoStop?})` | `Promise<{stop, cancel, done}>` |
 | `detectLanguage({detector, vad, audio \| pcm, languages?, signal?})` | `Promise<{language, probability} \| null>` |
+| `useSpeechRecognition(options \| null)` | `{start, stop, cancel, status, words, text, draft, language?, reason?, error?}` |
+| `toText(words)` | One text, with spaces and line breaks |
+| `findWords(words, query)` | `{index, count, start, end}[]` |
+| `wordAt(words, seconds)` | The index of a word |
 | `toSrt(words)`, `toVtt(words)` | The text of a subtitle file |
 | `loadModel({model, vad, signal?})` | Loads ahead of the first use; optional |
 | `downloadModel(language, onProgress?, {signal, baseUrl}?)` | `Promise<{model, vad}>` |
@@ -183,7 +228,7 @@ Both return the text of a file. A subtitle has at most two lines of 42 character
 
 - `Word` is `{text, start, end, join?}`. Times are in seconds. `join` means no space before this word. With `paragraphs` some words are only a line break.
 - `audio` is a WAV, M4A or MP3 file. `pcm` is a headerless file of 16-bit little-endian samples, mono, 16 kHz.
-- `language` is one code of the model, such as `uk`.
+- `language` is one code of the model, such as `uk`, or `auto`.
 - `onProgress(progress, duration)` gets the recognized share from 0 to 1 and the length of the audio in seconds (0 if unknown).
 - `onPause({at, finished})` comes at a pause, with the likelihood from 0 to 1 that the speaker has finished. Voice activity detection works inside the engine; there is no separate function for it.
 - `signal` is an `AbortSignal`. The engine stops after the piece it is decoding.

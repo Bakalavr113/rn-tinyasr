@@ -34,20 +34,21 @@ final class TinyASRModule extends NativeTinyASRSpec {
   private static native void forget(long handle, byte[] model);
   private static native void load(long handle, int job, byte[] model, byte[] vad);
   private native byte[] decode(long handle, int job, byte[] model, byte[] vad, byte[] lang, byte[] terms,
-                               byte[] paragraphs, byte[] pcm);
+                               byte[] paragraphs, byte[] detector, byte[] pcm, boolean stream);
   private static native void openFile(long handle, int job, byte[] model, byte[] vad, byte[] lang, byte[] terms,
-                                      byte[] paragraphs, double seconds);
+                                      byte[] paragraphs, byte[] detector, double seconds);
   private static native double feed(long handle, ByteBuffer pcm, int offset, int size, int rate, int channels);
+  private static native byte[] news(long handle);
   private static native byte[] closeFile(long handle);
   private static native void begin(long handle, int job, byte[] model, byte[] vad, byte[] lang, byte[] terms,
-                                   byte[] paragraphs, boolean microphone);
+                                   byte[] paragraphs, byte[] detector, boolean lowPower, boolean microphone);
   private static native byte[] detect(long handle, int job, byte[] detector, byte[] vad, byte[] languages, byte[] pcm);
   private static native void openDetection(long handle, int job, byte[] detector, byte[] vad, byte[] languages);
   private static native boolean wants(long handle);
   private static native byte[] closeDetection(long handle);
   private static native byte[] push(long handle, int job, byte[] base64);
   private static native byte[] finish(long handle, int job);
-  private native byte[] listen(long handle, int job);
+  private native byte[] listen(long handle, int job, boolean autoStop);
 
   // Called by the native decode() and listen(), on the worker.
   private void onProgress(int job, double progress, double duration) {
@@ -139,12 +140,13 @@ final class TinyASRModule extends NativeTinyASRSpec {
     submit(0, promise, () -> { clear(); return true; });
   }
   @Override public void transcribe(String model, String vad, String language, String terms, String paragraphs,
-                                   String path, double id, boolean decode, Promise promise) {
+                                   String detector, String path, double id, boolean decode, boolean stream,
+                                   Promise promise) {
     int job = (int) id;
     submit(job, promise, () -> {
       long engine = engine();
       if (!decode) return text(decode(engine, job, utf(model), utf(vad), utf(language), utf(terms), utf(paragraphs),
-          utf(path)));
+          utf(detector), utf(path), stream));
       double[] duration = {0};
       AudioDecoder.decode(context, path, new AudioDecoder.Sink() {
         double told = -1;
@@ -153,11 +155,15 @@ final class TinyASRModule extends NativeTinyASRSpec {
         }
         @Override public void open(double seconds) {
           duration[0] = seconds;
-          openFile(engine, job, utf(model), utf(vad), utf(language), utf(terms), utf(paragraphs), seconds);
+          openFile(engine, job, utf(model), utf(vad), utf(language), utf(terms), utf(paragraphs),
+              utf(detector), seconds);
           tell(0);
         }
         @Override public boolean accept(ByteBuffer pcm, int offset, int size, int rate, int channels) {
-          tell(feed(engine, pcm, offset, size, rate, channels));
+          double share = feed(engine, pcm, offset, size, rate, channels);
+          byte[] words = stream ? news(engine) : null;
+          if (words != null) onBatches(job, words);
+          tell(share);
           return true;
         }
       });
@@ -185,10 +191,11 @@ final class TinyASRModule extends NativeTinyASRSpec {
     });
   }
   @Override public void begin(double id, String model, String vad, String language, String terms, String paragraphs,
-                              Promise promise) {
+                              String detector, boolean lowPower, Promise promise) {
     int job = (int) id;
     submit(job, promise, () -> {
-      begin(engine(), job, utf(model), utf(vad), utf(language), utf(terms), utf(paragraphs), false);
+      begin(engine(), job, utf(model), utf(vad), utf(language), utf(terms), utf(paragraphs), utf(detector),
+          lowPower, false);
       return true;
     });
   }
@@ -201,7 +208,7 @@ final class TinyASRModule extends NativeTinyASRSpec {
     submit(job, promise, () -> text(finish(engine(), job)));
   }
   @Override public void listen(double id, String model, String vad, String language, String terms, String paragraphs,
-                               Promise promise) {
+                               String detector, boolean lowPower, boolean autoStop, Promise promise) {
     int job = (int) id;
     submit(job, promise, () -> {
       Microphone.authorize(context);
@@ -212,10 +219,11 @@ final class TinyASRModule extends NativeTinyASRSpec {
         @Override public void ended(boolean background) { endCapture(job, false, background); }
       })) {
         microphone = mic;
-        begin(engine, job, utf(model), utf(vad), utf(language), utf(terms), utf(paragraphs), true);
+        begin(engine, job, utf(model), utf(vad), utf(language), utf(terms), utf(paragraphs), utf(detector),
+            lowPower, true);
         mic.start();
         tell(job, "started", 0, 0, "[]");
-        return text(listen(engine, job));
+        return text(listen(engine, job, autoStop));
       } finally {
         microphone = null;
       }

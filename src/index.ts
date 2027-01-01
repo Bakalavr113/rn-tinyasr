@@ -1,10 +1,13 @@
 import Native from './NativeTinyASR';
 import {TinyASRError, typed} from './errors';
 import {mayRecord} from './microphone';
+import {useSpeech, type SpeechOptions, type SpeechRecognition} from './useSpeechRecognition';
 import {archives, languages, revision} from './catalog';
 
 export {TinyASRError, type ErrorReason} from './errors';
 export {toSrt, toVtt} from './subtitles';
+export {findWords, toText, wordAt, type Found} from './words';
+export type {SpeechRecognition} from './useSpeechRecognition';
 
 /**
  * Times are seconds from the start of the audio. `join`: no space before this word.
@@ -29,11 +32,22 @@ export type Paragraphs = {
   /** The file of downloadExtra('paragraphs'): adds line breaks to texts over about 300 characters. */
   paragraphs?: string;
 };
+export type Language = {
+  /** One code of the model, or `auto`: needs `detector` and chooses among the languages of the model. */
+  language: string;
+  /** The file of downloadExtra('detector'), for `auto`. */
+  detector?: string;
+  /** With `auto`: the codes to choose from, the likeliest first. All must be in the model. */
+  languages?: readonly string[];
+  /** With `auto`: once, before the first words. Not called if nobody speaks. */
+  onLanguage?: (found: Detection) => void;
+};
 export type AudioFile =
   | {/** Headerless PCM16LE, mono, 16 kHz. */ pcm: string; audio?: undefined}
   | {/** WAV, M4A or MP3. On Android also a `content://` URI of a regular file. */ audio: string; pcm?: undefined};
-export type TranscribeOptions = ModelFiles & Terms & Paragraphs & AudioFile & {
-  language: string;
+export type TranscribeOptions = ModelFiles & Language & Terms & Paragraphs & AudioFile & {
+  /** Words that have just been recognized, while the rest still is. Every word comes once. */
+  onWords?: (words: Word[]) => void;
   /** The recognized share, 0 to 1, in steps of a hundredth, and the length of the audio in seconds (0: unknown). */
   onProgress?: (progress: number, duration: number) => void;
   signal?: Signal;
@@ -49,8 +63,9 @@ export type DetectOptions = AudioFile & {
 /** `probability`: 0 to 1, among the languages to choose from. */
 export type Detection = {language: string; probability: number};
 /** `paragraphs` come with the result only: onPartial and onFinal never get line breaks. */
-export type LiveOptions = ModelFiles & Terms & Paragraphs & {
-  language: string;
+export type LiveOptions = ModelFiles & Language & Terms & Paragraphs & {
+  /** Less work for the processor: drafts change less often. */
+  lowPower?: boolean;
   /** All words that are not final yet. Each call replaces the last one. */
   onPartial?: (words: Word[]) => void;
   /** Words that have just become final. Every word comes once. */
@@ -58,6 +73,13 @@ export type LiveOptions = ModelFiles & Terms & Paragraphs & {
   /** At a pause: how likely the speaker has finished, 0 to 1. */
   onPause?: (pause: {at: number; finished: number}) => void;
   signal?: Signal;
+};
+export type ListenOptions = LiveOptions & {
+  /**
+   * Stops by itself when the speaker has finished: 1.5 s after a complete sentence, 4 s after an incomplete one,
+   * or 10 s without any word.
+   */
+  autoStop?: boolean;
 };
 export type Session = {
   /** Mono, 16 kHz. Resolves when these samples are recognized: await it to keep pace. */
@@ -68,8 +90,8 @@ export type Session = {
 };
 export type Recording = {
   words: Word[];
-  /** `interrupted`: by a call or another app. `overrun`: the phone was 8 s behind; words up to there are kept. */
-  reason: 'stopped' | 'interrupted' | 'background' | 'overrun';
+  /** `silence`: by `autoStop`. `interrupted`: by a call or another app. `overrun`: the phone was 8 s behind; words up to there are kept. */
+  reason: 'stopped' | 'silence' | 'interrupted' | 'background' | 'overrun';
 };
 export type Recorder = {
   /** Resolves when everything said until now is recognized. */
@@ -89,7 +111,7 @@ export type ExtraFiles = {detector: {detector: string; vad: string}; paragraphs:
 export type ModelState = 'unloaded' | 'loading' | 'ready';
 
 type Event = {type: 'commit' | 'replace'; words: Word[]} | {type: 'partial'; open: Word[]; tail: Word[]} |
-  {type: 'eou'; at: number; p: number};
+  {type: 'eou'; at: number; p: number} | {type: 'language'; language: string; probability: number};
 type Batch = {offset: number; events: Event[]};
 
 const SECOND = 16000;
@@ -127,6 +149,20 @@ function requireLanguage(language: string) {
   // Latin letters with marks too: the engine has "no-Bokmål".
   if (!/^[a-z]{2,3}(-[A-Za-zÀ-ÖØ-öø-ÿ]+)*$/.test(language)) throw new TinyASRError('E_ARGUMENT', 'Expected one language');
 }
+/** The language for the native side: one code, or with a detector a list; "" is all of the model. */
+function languageOf({language, languages: codes, detector}: Language): [string, string] {
+  if (language !== 'auto') {
+    requireLanguage(language);
+    return [language, ''];
+  }
+  if (detector === undefined) throw new TinyASRError('E_ARGUMENT', "The language 'auto' needs detector: see downloadExtra()");
+  return [codes === undefined ? '' : listOf(codes), toPath(detector)];
+}
+function listOf(codes: readonly string[]): string {
+  if (!Array.isArray(codes) || !codes.length) throw new TinyASRError('E_ARGUMENT', 'Expected languages as a list of codes');
+  codes.forEach(modelOf); // the detector would take an unknown code for silence
+  return codes.join(',');
+}
 const cancelNative = async (id: number) => { await Native.cancel(id); };
 
 /** Runs native work that `signal` cancels. Once aborted, it never resolves. */
@@ -159,6 +195,7 @@ class Transcript {
     const final: Word[] = [];
     const pauses: {at: number; finished: number}[] = [];
     let partial: Word[] | undefined;
+    let language: Detection | undefined;
     for (const {offset, events} of batches) {
       if (offset !== this.session.offset) this.session = {offset, from: this.words.length};
       const move = (words: Word[]) => words.map(w => ({...w, start: w.start + offset, end: w.end + offset}));
@@ -172,10 +209,12 @@ class Transcript {
           for (const word of move(event.words)) this.words.push(word);
         }
         else if (event.type === 'partial') partial = move([...event.open, ...event.tail]);
+        else if (event.type === 'language') language = {language: event.language, probability: event.probability};
         else if (event.type === 'eou') pauses.push({at: event.at + offset, finished: event.p});
       }
     }
     if (this.silent) return;
+    if (language) call(this.options.onLanguage, language);
     if (final.length) call(this.options.onFinal, final);
     if (partial) call(this.options.onPartial, partial);
     for (const pause of pauses) call(this.options.onPause, pause);
@@ -184,23 +223,37 @@ class Transcript {
 
 /** Recognizes a recorded file. */
 export async function transcribe(options: TranscribeOptions): Promise<Word[]> {
-  const {language, onProgress, signal} = options;
+  const {onProgress, onWords, onLanguage, signal} = options;
   const model = toPath(options.model), vad = toPath(options.vad), terms = join(options.terms);
-  const paragraphs = paragraphsOf(options), [path, decode] = audioOf(options);
-  requireLanguage(language);
+  const paragraphs = paragraphsOf(options), [path, decode] = audioOf(options), [language, detector] = languageOf(options);
   const id = ++lastId;
-  const events = onProgress && Native.onEvent(e => {
-    if (e.id === id && e.type === 'progress' && !signal?.aborted)
-      call(() => onProgress(e.progress, e.duration), undefined);
+  const words: Word[] = []; // told so far
+  let asked = false;
+  const take = (pieces: Event[][]) => {
+    const fresh: Word[] = [];
+    for (const event of pieces.flat()) {
+      if (event.type === 'commit') fresh.push(...event.words);
+      if (event.type !== 'language' || asked) continue;
+      asked = true;
+      call(onLanguage, {language: event.language, probability: event.probability});
+    }
+    return fresh;
+  };
+  const tell = (fresh: Word[]) => {
+    if (!fresh.length) return;
+    for (const word of fresh) words.push(word);
+    call(onWords, fresh);
+  };
+  const stream = Boolean(onWords ?? onLanguage);
+  const events = !onProgress && !stream ? undefined : Native.onEvent(e => {
+    if (e.id !== id || signal?.aborted) return;
+    if (e.type === 'progress' && onProgress) call(() => onProgress(e.progress, e.duration), undefined);
+    if (e.type === 'words') tell(take(JSON.parse(e.batches) as Event[][]));
   });
   try {
     const json = await run(id, signal, () =>
-      Native.transcribe(model, vad, language, terms, paragraphs, path, id, decode));
-    const words: Word[] = [];
-    for (const events of JSON.parse(json) as Event[][]) for (const event of events) {
-      if (event.type === 'replace') words.length = 0;
-      if (event.type === 'commit' || event.type === 'replace') words.push(...event.words);
-    }
+      Native.transcribe(model, vad, language, terms, paragraphs, detector, path, id, decode, stream));
+    tell(take(JSON.parse(json) as Event[][]).slice(words.length)); // what no event told
     return words;
   } finally {
     events?.remove();
@@ -214,10 +267,9 @@ export async function transcribe(options: TranscribeOptions): Promise<Word[]> {
 export async function detectLanguage(options: DetectOptions): Promise<Detection | null> {
   const {languages: codes = Object.keys(languages), signal} = options;
   const detector = toPath(options.detector), vad = toPath(options.vad), [path, decode] = audioOf(options);
-  if (!Array.isArray(codes) || !codes.length) throw new TinyASRError('E_ARGUMENT', 'Expected languages as a list of codes');
-  codes.forEach(modelOf); // the detector would take an unknown code for silence
+  const list = listOf(codes);
   const id = ++lastId;
-  return JSON.parse(await run(id, signal, () => Native.detect(id, detector, vad, codes.join(','), path, decode)));
+  return JSON.parse(await run(id, signal, () => Native.detect(id, detector, vad, list, path, decode)));
 }
 
 /** Loads the model ahead of the first use. Otherwise the first call does it. */
@@ -362,12 +414,11 @@ function base64(samples: Int16Array | Float32Array, from: number, to: number) {
 
 /** Recognizes audio that the app has in memory, as it comes. Occupies the engine until it ends. */
 export async function createSession(options: LiveOptions): Promise<Session> {
-  const {language, signal} = options;
+  const {signal} = options;
   const model = toPath(options.model), vad = toPath(options.vad), terms = join(options.terms);
-  const paragraphs = paragraphsOf(options);
-  requireLanguage(language);
+  const paragraphs = paragraphsOf(options), [language, detector] = languageOf(options);
   const id = ++lastId;
-  await run(id, signal, () => Native.begin(id, model, vad, language, terms, paragraphs));
+  await run(id, signal, () => Native.begin(id, model, vad, language, terms, paragraphs, detector, Boolean(options.lowPower)));
 
   const transcript = new Transcript(options);
   let queue: Promise<unknown> = Promise.resolve();
@@ -433,12 +484,11 @@ export async function createSession(options: LiveOptions): Promise<Session> {
   };
 }
 
-/** Recognizes the microphone until stop(). Asks for the permission. Audio is neither stored nor sent anywhere. */
-export async function startListening(options: LiveOptions): Promise<Recorder> {
-  const {language, signal} = options;
+/** Recognizes the microphone until stop(), or with `autoStop` until the speaker has finished. Asks for the permission. Audio is neither stored nor sent anywhere. */
+export async function startListening(options: ListenOptions): Promise<Recorder> {
+  const {signal} = options;
   const model = toPath(options.model), vad = toPath(options.vad), terms = join(options.terms);
-  const paragraphs = paragraphsOf(options);
-  requireLanguage(language);
+  const paragraphs = paragraphsOf(options), [language, detector] = languageOf(options);
   if (signal?.aborted) throw new TinyASRError('E_CANCELLED');
   if (!(await mayRecord())) throw new TinyASRError('E_PERMISSION');
 
@@ -454,7 +504,8 @@ export async function startListening(options: LiveOptions): Promise<Recorder> {
   });
   const listen = async (): Promise<Recording> => {
     try {
-      const json = await run(id, signal, () => Native.listen(id, model, vad, language, terms, paragraphs));
+      const json = await run(id, signal, () => 
+        Native.listen(id, model, vad, language, terms, paragraphs, detector, Boolean(options.lowPower), Boolean(options.autoStop)));
       const {reason, batches} = JSON.parse(json) as {reason: Recording['reason']; batches: Batch[]};
       transcript.add(batches);
       return {words: transcript.words, reason};
@@ -477,3 +528,9 @@ export async function startListening(options: LiveOptions): Promise<Recorder> {
     },
   };
 }
+
+/**
+ * startListening() as the state of a component. `options` may be null until the model is there; the latest ones count
+ * at start(). The recording is cancelled when the component goes away.
+ */
+export const useSpeechRecognition = (options: SpeechOptions): SpeechRecognition => useSpeech(startListening, options);

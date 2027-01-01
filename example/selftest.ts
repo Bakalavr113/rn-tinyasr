@@ -2,7 +2,7 @@ import {File, Paths} from 'expo-file-system';
 import {Platform} from 'react-native';
 import {
   createSession, deleteModel, detectLanguage, downloadExtra, downloadModel, getDownloadedExtra, getDownloadedModel,
-  getModelState, loadModel, release, toSrt, toVtt, transcribe, TinyASRError,
+  findWords, getModelState, loadModel, release, toSrt, toText, toVtt, transcribe, wordAt, TinyASRError,
   type ErrorReason, type ModelFiles, type Word,
 } from 'rn-tinyasr';
 
@@ -135,6 +135,24 @@ export async function selftest({pcm, samples, detector, paragraphs, ...options}:
     check(other?.language === language, 'another language from a WAV file');
     await fails('E_MODEL', detectLanguage({detector: pcm, vad: files.vad, pcm}));
     await fails('E_PCM', detectLanguage({detector, vad: files.vad, audio: files.model}));
+  });
+  await test('automatic language', async () => {
+    const auto = {...files, language: 'auto', detector};
+    const told: Word[] = [];
+    let found = '';
+    const onLanguage = (l: {language: string}) => { found += l.language; };
+    const words = await transcribe({...auto, pcm, onLanguage, onWords: w => told.push(...w)});
+    check(found === language && toText(words) === toText(told), `language ${found}, ${told.length} of ${words.length} words told`);
+    check(text(words) === expected, 'other words');
+    found = '';
+    const session = await createSession({...auto, onLanguage, lowPower: true});
+    for (let i = 0; i < samples.length; i += 1600) await session.push(samples.subarray(i, i + 1600));
+    const spoken = await session.finish();
+    check(found === language && spoken.length > 0, `language ${found} in a session, ${spoken.length} words`);
+    const word = spoken[1]!;
+    check(wordAt(spoken, word.start) === 1 && findWords(spoken, word.text)[0]?.start === word.start, 'a word is not found');
+    await fails('E_MODEL', transcribe({...auto, detector: pcm, pcm}));
+    await fails('E_SESSION', transcribe({...auto, languages: ['de'], pcm}));
   });
   await test('paragraphs and subtitles', async () => {
     // Long enough for a paragraph: the recording eight times.

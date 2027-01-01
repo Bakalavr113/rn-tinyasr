@@ -4,8 +4,8 @@ import {
   AccessibilityInfo, Clipboard, Linking, Platform, ScrollView, Settings, StyleSheet, Text, View,
 } from 'react-native';
 import {
-  detectLanguage, getDownloadedModel, getModelState, loadModel, release, startListening, toSrt, transcribe, TinyASRError,
-  type ErrorReason, type ModelState, type Recorder, type Recording, type Word,
+  detectLanguage, getDownloadedModel, getModelState, loadModel, release, toSrt, toText, transcribe, TinyASRError,
+  useSpeechRecognition, type ErrorReason, type ModelState, type Recording, type Word,
 } from 'rn-tinyasr';
 import {bundledExtras, bundledModels, bundledSample, copyToCache, pickAudio, readSamples, save} from './files';
 import {benchmark, type Report} from './benchmark';
@@ -23,15 +23,12 @@ const messages: Partial<Record<ErrorReason, string>> = {
   E_OUTPUT_LIMIT: 'The recording is too long. Split it into parts of about an hour.',
 };
 const endings: Record<Recording['reason'], string> = {
-  stopped: 'Finished', interrupted: 'Ended by a call or another app', background: 'Ended when the app was closed',
+  stopped: 'Finished', silence: 'Ended after the last word', interrupted: 'Ended by a call or another app', background: 'Ended when the app was closed',
   overrun: 'Ended: this phone could not keep up',
 };
-const joinWords = (words: Word[]) =>
-  words.reduce((text, w) => text + (text && !w.join ? ' ' : '') + w.text, '');
-
 const countOf = (words: Word[]) => words.filter(w => w.text.trim()).length;
 
-type Work = 'file' | 'live' | 'model' | 'benchmark';
+type Work = 'file' | 'model' | 'benchmark';
 type Timing = {audio: number; seconds: number};
 
 export default function App() {
@@ -43,11 +40,12 @@ export default function App() {
   const [model, setModel] = useState<ModelState>(getModelState);
   const [progress, setProgress] = useState<number>();
   const [final, setFinal] = useState<Word[]>([]);
-  const [partial, setPartial] = useState('');
+  const [showsLive, setShowsLive] = useState(false);
   const [timing, setTiming] = useState<Timing>();
   const [report, setReport] = useState<Report>();
   const controller = useRef<AbortController>(undefined);
-  const recorder = useRef<Recorder>(undefined);
+  const [live, setLive] = useState<Parameters<typeof useSpeechRecognition>[0]>(null);
+  const speech = useSpeechRecognition(live);
 
   const say = (text: string, isFailure = false) => {
     setStatus(text);
@@ -65,32 +63,47 @@ export default function App() {
       if (reason === 'E_CANCELLED') say('Cancelled');
       else say((reason && messages[reason]) ?? String((e as Error).message), true);
     } finally {
-      recorder.current = undefined;
       setWork(undefined);
       setProgress(undefined);
-      setPartial('');
       setModel(getModelState());
     }
   }
   const copy = (text: string) => { Clipboard.setString(text); say('Copied'); };
-  const clear = () => { setFinal([]); setPartial(''); setTiming(undefined); setReport(undefined); };
+  const clear = () => { setFinal([]); setShowsLive(false); setTiming(undefined); setReport(undefined); };
 
   // The bundled model knows Ukrainian; the others are downloaded on the other screen.
   const files = async () => {
-    const downloaded = await getDownloadedModel(language);
-    if (!downloaded && language !== 'uk') throw Error('Download this language first.');
+    // `auto` chooses among the languages of the bundled model: English, Russian and Ukrainian.
+    const downloaded = language === 'auto' ? null : await getDownloadedModel(language);
+    if (!downloaded && language !== 'uk' && language !== 'auto') throw Error('Download this language first.');
     return downloaded ?? bundledModels();
   };
+  useEffect(() => {
+    let current = true;
+    const prepare = async () => ({...await files(), ...await bundledExtras(), language, autoStop: true});
+    prepare().then(options => { if (current) setLive(options); }, () => { if (current) setLive(null); });
+    return () => { current = false; };
+  }, [language]);
+  const {status: listening, error, reason, words: spoken} = speech;
+  useEffect(() => {
+    if (listening === 'starting') say('Starting…');
+    else if (listening === 'listening') say('Listening…');
+    else if (error) say(messages[error.reason] ?? error.message, true);
+    else if (reason) say(`${endings[reason]}: ${countOf(spoken)} words`);
+    setModel(getModelState());
+  }, [listening, error, reason]);
 
   const recognize = (getFile: () => Promise<{pcm: string} | {audio: string} | undefined>) => attempt('file', 'Opening…', async signal => {
-    const [model, {paragraphs}, file] = [await files(), await bundledExtras(), await getFile()];
+    const [model, {paragraphs, detector}, file] = [await files(), await bundledExtras(), await getFile()];
     if (!file) return 'No file chosen';
     clear();
     say('Transcribing…');
     let audio = 0;
     const start = performance.now();
     const run = (from: typeof file) => transcribe({
-      ...model, ...from, paragraphs, language, signal,
+      ...model, ...from, paragraphs, detector, language, signal,
+      onWords: words => setFinal(all => [...all, ...words]),
+      onLanguage: found => say(`Transcribing, language: ${found.language}…`),
       onProgress: (share, duration) => { audio = duration; setProgress(share); },
     });
     const words = await run(file).catch(async e => {
@@ -113,20 +126,7 @@ export default function App() {
     });
     return found ? `Language: ${found.language}, ${Math.round(found.probability * 100)} % sure` : 'No speech was found';
   });
-  const listen = () => attempt('live', 'Starting…', async signal => {
-    clear();
-    const all: Word[] = [];
-    recorder.current = await startListening({
-      ...await files(), paragraphs: (await bundledExtras()).paragraphs, language, signal,
-      onPartial: words => setPartial(joinWords(words)),
-      onFinal: words => { all.push(...words); setFinal([...all]); },
-    });
-    setModel(getModelState());
-    say('Listening…');
-    const {words, reason} = await recorder.current.done;
-    setFinal(words); // now with paragraphs
-    return `${endings[reason]}: ${countOf(words)} words`;
-  });
+  const listen = () => { clear(); setShowsLive(true); speech.start(); };
   const load = () => attempt('model', 'Loading the model…', async signal => {
     const start = performance.now();
     await loadModel({...await files(), signal});
@@ -173,7 +173,8 @@ export default function App() {
     else Linking.getInitialURL().then(url => start.current(url?.replace('tinyasr://', '') ?? ''));
   }, []);
 
-  const busy = work !== undefined;
+  const busy = work !== undefined || listening !== 'idle';
+  const shown = showsLive ? speech.words : final, draft = showsLive ? speech.draft : '';
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
@@ -187,29 +188,31 @@ export default function App() {
         {screen === 'speech' && <>
           <Text style={styles.note}>Language: {language}, recognized on this device. Model: {work === 'model' ? '…' : model}</Text>
 
-          {work === 'live'
-            ? <Button title="Stop" big onPress={() => recorder.current?.stop().catch(() => {})} />
+          {listening === 'listening'
+            ? <Button title="Stop" big onPress={speech.stop} />
             : <Button title="Listen" big onPress={listen} disabled={busy} />}
           <Row>
             <Button title="Choose a file" onPress={() => recognize(pickAudio)} disabled={busy} />
             <Button title="Sample" onPress={() => recognize(async () => ({pcm: (await bundledSample()).path}))} disabled={busy} />
             <Button title="Which language?" onPress={detect} disabled={busy} />
+            <Button title={language === 'auto' ? 'Ukrainian only' : 'Any language'} disabled={busy}
+              onPress={() => setLanguage(language === 'auto' ? 'uk' : 'auto')} />
           </Row>
 
           <View style={styles.status}>
             <Text testID="status" style={[styles.statusText, failed && styles.failed]}>{status}</Text>
-            {busy && work !== 'model' && <Button title="Cancel" plain onPress={() => controller.current?.abort()} />}
+            {busy && work !== 'model' && <Button title="Cancel" plain onPress={() => { controller.current?.abort(); speech.cancel(); }} />}
           </View>
           {progress !== undefined && <Progress share={progress} />}
 
-          {(final.length > 0 || partial !== '') && (
+          {(shown.length > 0 || draft !== '') && (
             <View style={styles.result}>
               <Text testID="text" selectable style={styles.text}>
-                {joinWords(final)}<Text style={styles.partial}>{final.length && partial ? ' ' : ''}{partial}</Text>
+                {toText(shown)}<Text style={styles.partial}>{shown.length && draft ? ' ' : ''}{draft}</Text>
               </Text>
               {!busy && <Row>
-                <Button title="Copy" plain onPress={() => copy(joinWords(final))} />
-                <Button title="Copy as subtitles" plain onPress={() => copy(toSrt(final))} />
+                <Button title="Copy" plain onPress={() => copy(toText(shown))} />
+                <Button title="Copy as subtitles" plain onPress={() => copy(toSrt(shown))} />
               </Row>}
             </View>
           )}

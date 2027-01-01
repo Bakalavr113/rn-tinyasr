@@ -73,19 +73,23 @@ RCT_EXPORT_MODULE(TinyASR)
   }];
 }
 - (void)transcribe:(NSString *)model vad:(NSString *)vad language:(NSString *)language
-             terms:(NSString *)terms paragraphs:(NSString *)paragraphs path:(NSString *)path
-                id:(double)job decode:(BOOL)decode
+             terms:(NSString *)terms paragraphs:(NSString *)paragraphs detector:(NSString *)detector
+              path:(NSString *)path id:(double)job decode:(BOOL)decode stream:(BOOL)stream
            resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
-    const auto progress = tiny::every1Percent([&](double p) {
+    const auto progress = [&, tell = tiny::every1Percent([&](double p) {
       [self tell:job type:@"progress" progress:p duration:engine.duration() batches:"[]"];
-    });
+    })](double p) mutable {
+      const auto news = stream ? engine.news() : std::string();
+      if (!news.empty()) [self tell:job type:@"words" progress:0 duration:0 batches:news];
+      return tell(p);
+    };
     if (!decode)
       return text(engine.run(model.UTF8String, vad.UTF8String, language.UTF8String, path.UTF8String, progress, job,
-                             terms.UTF8String, paragraphs.UTF8String));
+                             terms.UTF8String, paragraphs.UTF8String, detector.UTF8String));
     tiny::AudioDecoder audio(path.UTF8String);
     engine.openFile(job, model.UTF8String, vad.UTF8String, language.UTF8String, audio.seconds(), progress,
-                    terms.UTF8String, paragraphs.UTF8String);
+                    terms.UTF8String, paragraphs.UTF8String, detector.UTF8String);
     audio.read([&](const int16_t *pcm, size_t frames, int channels) {
       engine.feed(pcm, frames, 16000, channels);
       return true;
@@ -109,11 +113,11 @@ RCT_EXPORT_MODULE(TinyASR)
   }];
 }
 - (void)begin:(double)job model:(NSString *)model vad:(NSString *)vad language:(NSString *)language terms:(NSString *)terms
-   paragraphs:(NSString *)paragraphs
+   paragraphs:(NSString *)paragraphs detector:(NSString *)detector lowPower:(BOOL)lowPower
       resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
     engine.begin(job, model.UTF8String, vad.UTF8String, language.UTF8String, terms.UTF8String,
-                 paragraphs.UTF8String);
+                 paragraphs.UTF8String, detector.UTF8String, lowPower);
     return @YES;
   }];
 }
@@ -128,7 +132,7 @@ RCT_EXPORT_MODULE(TinyASR)
   [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) { return text(engine.finish(job)); }];
 }
 - (void)listen:(double)job model:(NSString *)model vad:(NSString *)vad language:(NSString *)language terms:(NSString *)terms
-   paragraphs:(NSString *)paragraphs
+   paragraphs:(NSString *)paragraphs detector:(NSString *)detector lowPower:(BOOL)lowPower autoStop:(BOOL)autoStop
        resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [self submit:job resolve:resolve reject:reject task:^id(tiny::Engine &engine) {
     auto &capture = engine.capture;
@@ -139,13 +143,13 @@ RCT_EXPORT_MODULE(TinyASR)
     try {
       [TinyASRMicrophone authorize];
       engine.begin(job, model.UTF8String, vad.UTF8String, language.UTF8String, terms.UTF8String,
-                 paragraphs.UTF8String);
+                 paragraphs.UTF8String, detector.UTF8String, lowPower);
       capture.begin();
       [microphone start];
       [self tell:job type:@"started" progress:0 duration:0 batches:"[]"];
       const auto end = engine.listen(job, [&](const std::string &batches) {
         [self tell:job type:@"words" progress:0 duration:0 batches:batches];
-      }, [&] { [microphone stop]; });
+      }, [&] { [microphone stop]; }, autoStop);
       return text(end);
     } catch (...) {
       [microphone stop];

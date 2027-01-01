@@ -1,13 +1,13 @@
 {
   "name": "rn-tinyasr",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Offline speech-to-text for React Native and Expo, powered by TinyASR: files, microphone and streams",
   "keywords": [
     "react-native", "expo", "expo-plugin", "config-plugin", "ios", "android", "turbo-module", "new-architecture",
     "native-module", "speech-to-text", "speech-recognition", "voice-to-text", "voice-recognition",
     "automatic-speech-recognition", "asr", "stt", "transcription", "transcribe", "audio-transcription",
     "live-transcription", "real-time", "streaming", "dictation", "voice", "voice-input", "speech", "audio",
-    "microphone", "subtitles", "srt", "webvtt", "language-detection", "language-identification", "paragraphs", "word-timestamps", "vad", "voice-activity-detection", "offline",
+    "microphone", "subtitles", "srt", "webvtt", "language-detection", "react-hook", "language-identification", "paragraphs", "word-timestamps", "vad", "voice-activity-detection", "offline",
     "offline-speech-recognition", "on-device", "on-device-ai", "edge-ai", "privacy", "machine-learning", "tinyasr",
     "multilingual", "ukrainian"
   ],

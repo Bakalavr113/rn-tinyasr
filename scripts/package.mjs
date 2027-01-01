@@ -20,7 +20,7 @@ const libraries = {
 const required = ['vendor/ENGINE_VERSION', 'vendor/include/tinyasr.h', 'vendor/include/tinylid.h', 'package.json', 'README.md', 'LICENSE',
   'CHANGELOG.md', 'THIRD_PARTY.md', 'TinyASR-LICENSE', 'RNTinyASR.podspec', 'app.plugin.js', 'scripts/models.mjs', 'scripts/models.json',
   'src/index.ts',
-  'src/errors.ts', 'src/catalog.ts', 'src/microphone.ts', 'src/subtitles.ts', 'src/NativeTinyASR.ts', 'cpp/Engine.hpp', 'cpp/CaptureBuffer.hpp',
+  'src/errors.ts', 'src/catalog.ts', 'src/microphone.ts', 'src/subtitles.ts', 'src/words.ts', 'src/speech.ts', 'src/useSpeechRecognition.ts', 'src/NativeTinyASR.ts', 'cpp/Engine.hpp', 'cpp/CaptureBuffer.hpp',
   'cpp/Resampler.hpp', 'ios/RNTinyASR.mm', 'ios/Microphone.mm', 'ios/ModelStore.h', 'ios/ModelStore.mm', 'ios/AudioDecoder.hpp', 'android/bridge.cpp',
   'android/build.gradle', 'android/CMakeLists.txt', 'android/consumer-rules.pro',
   ...['AndroidManifest.xml', ...['AudioDecoder', 'Microphone', 'ModelStore', 'TinyASRModule', 'TinyASRPackage']
@@ -36,7 +36,7 @@ for (const [folder, files] of Object.entries(libraries)) {
     if (!file.endsWith('.a')) continue;
     const bytes = read(folder + file);
     if (bytes.subarray(0, 8).toString() !== '!<arch>\n') throw Error('Not a library: ' + file);
-    for (const name of ['tinyasr_file_push', 'tinyasr_session_push', 'tinylid_detect', 'tinyasr_set_para_file'])
+    for (const name of ['tinyasr_file_push', 'tinyasr_session_push', 'tinylid_detect', 'tinylid_speech', 'tinyasr_lang_count', 'tinyasr_set_para_file'])
       if (!bytes.includes(name)) throw Error(file + ' lacks ' + name);
     for (const section of ['.llvmbc', '__bitcode'])
       if (bytes.includes(section)) throw Error(file + ' carries bitcode, which only makes it larger');
